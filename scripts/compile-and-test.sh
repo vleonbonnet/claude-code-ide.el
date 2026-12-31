@@ -71,6 +71,16 @@ if VTERM_DIR=$(find_emacs_package "emacs-libvterm"); then
     LOAD_PATH="$LOAD_PATH -L $VTERM_DIR"
 fi
 
+# The reflow tests need the real ghostel, and are skipped without it
+TEST_LOAD_PATH=(-L .)
+if GHOSTEL_DIR=$(find_emacs_package "ghostel"); then
+    [ -d "$GHOSTEL_DIR/lisp" ] && GHOSTEL_DIR="$GHOSTEL_DIR/lisp"
+    TEST_LOAD_PATH+=(-L "$GHOSTEL_DIR")
+fi
+if COMPAT_DIR=$(find_emacs_package "compat"); then
+    TEST_LOAD_PATH+=(-L "$COMPAT_DIR")
+fi
+
 # STEP 1: Compile all elisp files
 echo "=== Running byte-compilation check ===" >&2
 emacs -batch $LOAD_PATH \
@@ -128,14 +138,17 @@ TEST_FAILED=0
 if [ $COMPILE_EXIT_CODE -eq 0 ] && [ $NATIVE_COMPILE_EXIT_CODE -eq 0 ]; then
     echo "" >&2
     echo "=== Running tests ===" >&2
-    emacs -batch -L . -l ert -l claude-code-ide-tests.el -f ert-run-tests-batch-and-exit >&2
-    TEST_EXIT_CODE=$?
+    # Each file runs in its own Emacs: claude-code-ide-tests.el replaces
+    # packages that other tests need by mocks
+    for test_file in *-tests.el; do
+        echo "--- $test_file" >&2
+        emacs -batch "${TEST_LOAD_PATH[@]}" -l ert -l "$test_file" -f ert-run-tests-batch-and-exit >&2 || TEST_FAILED=1
+    done
 
-    if [ $TEST_EXIT_CODE -eq 0 ]; then
+    if [ $TEST_FAILED -eq 0 ]; then
         echo "✓ All tests passed!" >&2
     else
         echo "✗ Tests failed!" >&2
-        TEST_FAILED=1
     fi
 else
     echo "" >&2

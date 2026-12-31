@@ -4990,6 +4990,76 @@ With SESSION-P non-nil the buffer belongs to a Claude Code session."
       (kill-buffer claude)
       (kill-buffer plain))))
 
+(ert-deftest claude-code-ide-test-ghostel-reflow-filter-reflowing-terminal ()
+  "A terminal in `claude-code-ide-reflow-mode' is offered every height."
+  (let ((claude (claude-code-ide-tests--ghostel-terminal t))
+        (window (selected-window))
+        (old-buffer (window-buffer (selected-window))))
+    (unwind-protect
+        (cl-letf (((default-value 'window-adjust-process-window-size-function)
+                   #'claude-code-ide-tests--adjust-window-size))
+          (advice-add 'ghostel--adjust-size :around
+                      #'claude-code-ide--ghostel-reflow-filter)
+          (set-window-buffer window claude)
+          (with-current-buffer claude
+            (setq claude-code-ide--ghostel-sized t)
+            (setq-local claude-code-ide-reflow-mode t))
+          (setq claude-code-ide-tests--window-size '(80 . 50))
+          (ghostel--adjust-size window)
+          (should (equal (claude-code-ide-tests--ghostel-size claude) '(80 . 50))))
+      (advice-remove 'ghostel--adjust-size #'claude-code-ide--ghostel-reflow-filter)
+      (set-window-buffer window old-buffer)
+      (kill-buffer claude))))
+
+(ert-deftest claude-code-ide-test-reflowing-terminal-keeps-its-size ()
+  "Displaying a terminal in `claude-code-ide-reflow-mode' does not resize it."
+  (let ((claude-code-ide-terminal-backend 'ghostel)
+        (sizes '()))
+    (with-temp-buffer
+      (cl-letf (((symbol-function 'get-buffer-process) (lambda (_buffer) 'process))
+                ((symbol-function 'set-process-window-size)
+                 (lambda (_process rows cols) (push (cons rows cols) sizes))))
+        (claude-code-ide--sync-terminal-dimensions (current-buffer) (selected-window))
+        (should (= (length sizes) 1))
+        (setq-local claude-code-ide-reflow-mode t)
+        (claude-code-ide--sync-terminal-dimensions (current-buffer) (selected-window))
+        (should (= (length sizes) 1))))))
+
+(ert-deftest claude-code-ide-test-new-instance-sets-up-reflow ()
+  "Each new instance gets the reflow its option asks for, in its terminal."
+  (claude-code-ide-tests--with-stub-terminals
+   (let ((buffers '()))
+     (cl-letf (((symbol-function 'claude-code-ide-reflow-setup-terminal)
+                (lambda () (push (current-buffer) buffers))))
+       (should (equal (list (claude-code-ide)) buffers))))))
+
+(ert-deftest claude-code-ide-test-end-of-instance-ends-reflow ()
+  "No terminal leaves its reflow behind, however its instance ends."
+  (claude-code-ide-tests--with-stub-terminals
+   (let ((advised (lambda ()
+                    (advice-member-p #'claude-code-ide-reflow--before-input
+                                     'ghostel--on-user-input)))
+         (stopped '()))
+     (cl-letf (((symbol-function 'claude-code-ide-reflow--stop)
+                (lambda () (push (current-buffer) stopped))))
+       (dolist (end (list (lambda (buffer)
+                            ;; As when the CLI exits in the selected window
+                            (with-current-buffer buffer
+                              (claude-code-ide--cleanup-session
+                               (claude-code-ide--buffer-session buffer))))
+                          #'kill-buffer))
+         (let ((buffer (claude-code-ide)))
+           (with-current-buffer buffer
+             (setq major-mode 'ghostel-mode)
+             (claude-code-ide-reflow-mode 1))
+           (should (funcall advised))
+           (let ((kill-buffer-query-functions nil))
+             (funcall end buffer))
+           (should-not (buffer-live-p buffer))
+           (should (eq buffer (car stopped)))
+           (should-not (funcall advised))))
+       (should (= (length stopped) 2))))))
+
 (ert-deftest claude-code-ide-test-ghostel-reflow-filter-scope ()
   "The filter only touches the terminal's own process and restores state."
   (let ((claude (claude-code-ide-tests--ghostel-terminal t))

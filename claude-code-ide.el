@@ -65,6 +65,7 @@
 (require 'claude-code-ide-transient)
 (require 'claude-code-ide-mcp-server)
 (require 'claude-code-ide-emacs-tools)
+(require 'claude-code-ide-reflow)
 
 ;; External variable declarations
 (defvar eat-terminal)
@@ -707,7 +708,9 @@ The backend encodes it for the keyboard protocol the CLI turned on."
 This ensures the terminal process has the correct dimensions after
 the buffer has been displayed in its final window, which may differ
 from the window where it was initially created."
-  (when (and buffer window (buffer-live-p buffer) (window-live-p window))
+  (when (and buffer window (buffer-live-p buffer) (window-live-p window)
+             ;; Its program may have more rows and columns than the window
+             (not (buffer-local-value 'claude-code-ide-reflow-mode buffer)))
     (with-current-buffer buffer
       (when-let* ((proc (get-buffer-process buffer)))
         (let ((height (window-body-height window))
@@ -872,9 +875,11 @@ WINDOW's buffer from the default value of
 Claude Code buffer, that value is wrapped for the duration of the call
 so the size computed for the buffer's own process passes through
 `claude-code-ide--ghostel-keep-rows'; other buffers and processes get
-the unwrapped result."
+the unwrapped result.  So do terminals in `claude-code-ide-reflow-mode',
+which decide on height changes themselves."
   (let ((buffer (and (window-live-p window) (window-buffer window))))
-    (if (not (claude-code-ide--session-buffer-p buffer))
+    (if (or (not (claude-code-ide--session-buffer-p buffer))
+            (buffer-local-value 'claude-code-ide-reflow-mode buffer))
         (apply orig-fn window args)
       (let* ((adjust-fn (or (default-value 'window-adjust-process-window-size-function)
                             #'window-adjust-process-window-size-smallest))
@@ -1285,6 +1290,13 @@ hook signals wrong-type-argument that way)."
     ;; canonical name could resolve to a sibling instance's buffer.
     (let ((buffer (claude-code-ide-mcp-session-buffer session)))
       (when (and buffer (buffer-live-p buffer) (not buffer-dying))
+        ;; Its kill hook, which ends a repaint, does not run below either
+        (when (buffer-local-value 'claude-code-ide-reflow-mode buffer)
+          (with-current-buffer buffer
+            (condition-case err
+                (claude-code-ide-reflow-mode -1)
+              (error
+               (claude-code-ide-debug "Error ending reflow during cleanup: %s" err)))))
         (let ((kill-buffer-hook nil) ; Disable hooks to prevent recursion
               (kill-buffer-query-functions nil)) ; Don't ask for confirmation
           (kill-buffer buffer))
@@ -1733,6 +1745,7 @@ This function handles:
                         nil t)
               ;; Set up terminal keybindings
               (claude-code-ide--setup-terminal-keybindings)
+              (claude-code-ide-reflow-setup-terminal)
               ;; Add terminal-specific exit hooks
               (cond
                ((eq claude-code-ide-terminal-backend 'vterm)
