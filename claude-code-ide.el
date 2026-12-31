@@ -363,6 +363,11 @@ a more stable viewing experience when working with multiple windows."
 (defvar claude-code-ide--last-accessed-buffer nil
   "The most recently accessed Claude Code buffer.")
 
+(defvar claude-code-ide-inhibit-display nil
+  "Non-nil starts an instance without displaying its terminal.
+Bind it around `claude-code-ide' or another command that starts one;
+their value is the terminal buffer.")
+
 
 ;;; Vterm Rendering Optimization
 
@@ -1463,6 +1468,9 @@ Always creates a new instance; a project may run any number of them
 concurrently.  When the project already has instances (or with a
 prefix argument), prompts for an optional instance name.
 
+Returns the terminal buffer, which is displayed unless
+`claude-code-ide-inhibit-display' is non-nil.
+
 This function handles:
 - CLI availability checking
 - Dead session cleanup
@@ -1570,7 +1578,8 @@ This function handles:
               (error "Claude Code exited immediately after startup.  Verify that `claude-code-ide-cli-path' (%s) is executable in the %s backend's environment"
                      claude-code-ide-cli-path claude-code-ide-terminal-backend))
             ;; Display the buffer in a side window
-            (claude-code-ide--display-buffer-in-side-window buffer)
+            (unless claude-code-ide-inhibit-display
+              (claude-code-ide--display-buffer-in-side-window buffer))
             (claude-code-ide-log "Claude Code %sstarted in %s with MCP on port %d%s"
                                  (cond (continue "continued and ")
                                        (resume "resumed and ")
@@ -1579,7 +1588,8 @@ This function handles:
                                  port
                                  (if claude-code-ide-cli-debug " (debug mode enabled)" ""))
             ;; Delayed so the startup message above stays readable first
-            (run-with-timer 2 nil #'claude-code-ide--maybe-recommend-ghostel)))
+            (run-with-timer 2 nil #'claude-code-ide--maybe-recommend-ghostel)
+            buffer))
       ((error quit)
        ;; Session creation failed (or was quit) - tear down only THIS
        ;; instance; a directory-wide stop would kill sibling instances'
@@ -1603,7 +1613,7 @@ Always creates a new instance; a project may run several concurrently.
 When the project already has instances (or with a prefix argument),
 prompts for an optional instance name.  Use `claude-code-ide-toggle',
 `claude-code-ide-switch-to-buffer' or `claude-code-ide-list-sessions'
-to reach running instances."
+to reach running instances.  Returns the terminal buffer."
   (interactive)
   (claude-code-ide--start-session))
 
@@ -1611,7 +1621,8 @@ to reach running instances."
 (defun claude-code-ide-resume ()
   "Resume Claude Code in a new instance for the current project or directory.
 This starts Claude with the -r (resume) flag to continue a previous
-conversation.  Always creates a new instance."
+conversation.  Always creates a new instance.  Returns its terminal
+buffer."
   (interactive)
   (claude-code-ide--start-session nil t))
 
@@ -1620,7 +1631,8 @@ conversation.  Always creates a new instance."
   "Continue the most recent Claude Code conversation in a new instance.
 This starts Claude with the -c (continue) flag to continue the most
 recent conversation in the current directory.  Always creates a new
-instance; a second continued instance forks the same conversation."
+instance; a second continued instance forks the same conversation.
+Returns its terminal buffer."
   (interactive)
   (claude-code-ide--start-session t))
 

@@ -841,6 +841,64 @@ with an explanatory error rather than operating on the dead buffer."
         (kill-buffer buffer))
       (claude-code-ide-tests--clear-processes))))
 
+(defvar claude-code-ide-tests--started nil
+  "Terminals started in the current test, newest first, as (BUFFER . FLAGS).")
+
+(defvar claude-code-ide-tests--displayed nil
+  "Buffers displayed in the current test, newest first.")
+
+(defmacro claude-code-ide-tests--with-stub-terminals (&rest body)
+  "Run BODY with instances that start in stub terminals, without a CLI.
+Their buffers are in `claude-code-ide-tests--started' and those shown in
+`claude-code-ide-tests--displayed'."
+  (declare (indent 0) (debug t))
+  `(let ((claude-code-ide-tests--started nil)
+         (claude-code-ide-tests--displayed nil)
+         (claude-code-ide-prevent-reflow-glitch nil)
+         (claude-code-ide-show-backend-recommendation nil))
+     (claude-code-ide-tests--clear-processes)
+     (cl-letf (((symbol-function 'claude-code-ide--ensure-cli) #'always)
+               ((symbol-function 'claude-code-ide--get-working-directory)
+                (lambda () "/tmp/stub-project/"))
+               ((symbol-function 'claude-code-ide--terminal-ensure-backend) #'ignore)
+               ((symbol-function 'claude-code-ide-mcp-create-session)
+                (lambda (dir session-id &optional instance-name)
+                  (claude-code-ide-tests--make-session
+                   dir :session-id session-id :instance-name instance-name :port 12345)))
+               ((symbol-function 'claude-code-ide-mcp--remove-lockfile) #'ignore)
+               ((symbol-function 'claude-code-ide--create-terminal-session)
+                (lambda (name &rest _)
+                  (let ((buffer (generate-new-buffer name)))
+                    (push (cons buffer claude-code-ide-cli-extra-flags)
+                          claude-code-ide-tests--started)
+                    (cons buffer (start-process "mock-claude" buffer "sleep" "30")))))
+               ((symbol-function 'claude-code-ide--display-buffer-in-side-window)
+                (lambda (buffer) (push buffer claude-code-ide-tests--displayed)))
+               ((symbol-function 'sleep-for) #'ignore))
+       (unwind-protect
+           (progn ,@body)
+         (claude-code-ide--cleanup-all-sessions)
+         (claude-code-ide-tests--clear-processes)))))
+
+(ert-deftest claude-code-ide-test-start-returns-terminal ()
+  "The commands that start an instance return its terminal buffer."
+  (claude-code-ide-tests--with-stub-terminals
+   (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "")))
+     (dolist (command '(claude-code-ide claude-code-ide-continue claude-code-ide-resume))
+       (let ((buffer (funcall command)))
+         (should (bufferp buffer))
+         (should (eq buffer (caar claude-code-ide-tests--started)))
+         (should (eq buffer (car claude-code-ide-tests--displayed))))))))
+
+(ert-deftest claude-code-ide-test-start-inhibit-display ()
+  "An instance started with its display inhibited is only returned."
+  (claude-code-ide-tests--with-stub-terminals
+   (let ((buffer (let ((claude-code-ide-inhibit-display t))
+                   (claude-code-ide))))
+     (should (buffer-live-p buffer))
+     (should (claude-code-ide--buffer-session buffer))
+     (should-not claude-code-ide-tests--displayed))))
+
 (ert-deftest claude-code-ide-test-ghostel-evil-escape-override ()
   "Test that the ghostel evil ESC routing is overridden per buffer."
   ;; Overrides the buffer-local escape mode when evil-ghostel-mode is on.
