@@ -241,13 +241,18 @@ the control sequences, newest first."
 (ert-deftest claude-code-ide-reflow-test-input-boundary-requires-a-fence ()
   "The conversation ends at an input box, not at a quote."
   (dolist (caret (list "❯ " "> " (concat ">" (string #xa0))))
-    (with-temp-buffer
-      (setq-local ghostel--term-rows 20)
-      (insert "oldest reply\n✶ Thinking… (10s · ↓ 42 tokens)\n  ⎿  Tip: transient\n\n────────\n" caret "\n────────\nfooter\n")
-      (should (equal (claude-code-ide-reflow--history) '("oldestreply")))))
+    ;; The CLI writes the title of a named conversation in the rule above
+    (dolist (rule '("────────" "──────── A title: 1-2 words ─"))
+      (with-temp-buffer
+        (setq-local ghostel--term-rows 20)
+        (insert "oldest reply\n✶ Thinking… (10s · ↓ 42 tokens)\n  ⎿  Tip: transient\n\n"
+                rule "\n" caret "\n────────\nfooter\n")
+        (should (equal (claude-code-ide-reflow--history) '("oldestreply"))))))
   (with-temp-buffer
     (setq-local ghostel--term-rows 20)
     (insert "quoted output\n> not an input box\n")
+    (should-not (claude-code-ide-reflow--history))
+    (insert "--- a/file ---\n> not an input box\n")
     (should-not (claude-code-ide-reflow--history))))
 
 (ert-deftest claude-code-ide-reflow-test-tables-compare-cells-across-widths ()

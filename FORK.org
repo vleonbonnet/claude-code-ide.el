@@ -150,7 +150,7 @@ Blank rows at the end do not prove that a repaint is complete: in a stress test,
 
 - Text is compared without white space.
 - A complete table is compared cell by cell, because its borders and its rows depend on the width. The separators between the cells stay, so that a missing cell or a moved row shows. A damaged or unknown table is compared as text.
-- The prompt, the activity indicator and an open question are not part of the conversation. A question can be taller than the screen: its last line identifies it, and its selected choice locates its start. A line that starts with ">" is a prompt only below a rule.
+- The prompt, the activity indicator and an open question are not part of the conversation. A question can be taller than the screen: its last line identifies it, and its selected choice locates its start. A line that starts with ">" is a prompt only below a rule, which holds the title of a named conversation since version 2.1.358 at the latest.
 
 A conversation that needs more than 2048 rows, one with images, and a terminal in copy, Emacs or line mode are only resized.
 

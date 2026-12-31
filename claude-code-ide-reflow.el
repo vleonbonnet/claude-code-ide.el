@@ -241,11 +241,12 @@ copy in the scrollback.  Fullscreen programs lay out to the window."
   "Return the start of the live input or question, or nil if there is none.
 A question may be taller than the screen, so its footer identifies it, and
 its selected choice locates the rule above it.  A quote in the
-conversation starts with \"> \" too: only a rule above makes it an input."
+conversation starts with \"> \" too: only a rule above makes it an input.
+The rule may hold the title of the conversation, near its end."
   (save-excursion
     (goto-char (point-max))
     (let ((grid-start (save-excursion (forward-line (- ghostel--term-rows)) (point)))
-          (rule "^[─-]\\{3,\\}[ \t]*$")
+          (rule "^\\(?:[─-]\\{3,\\}\\|─\\{3,\\} .+ ─+\\)[ \t]*$")
           start)
       (cond
        ((and (re-search-backward "^Enter to select .*Esc to cancel[ \t]*$" grid-start t)
