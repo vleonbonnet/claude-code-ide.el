@@ -977,6 +977,16 @@ Their buffers are in `claude-code-ide-tests--started' and those shown in
            (delete-process (get-buffer-process terminal))
            (kill-buffer terminal))))))
 
+(ert-deftest claude-code-ide-test-editor ()
+  "The CLI inherits $EDITOR, or gets the program of the option."
+  (let ((process-environment (cons "EDITOR=vi" process-environment)))
+    (claude-code-ide-tests--with-ghostel-terminal
+     (should (equal (getenv-internal "EDITOR" claude-code-ide-tests--environment) "vi")))
+    (let ((claude-code-ide-editor "/opt/bin/emacsclient"))
+      (claude-code-ide-tests--with-ghostel-terminal
+       (should (equal (getenv-internal "EDITOR" claude-code-ide-tests--environment)
+                      "/opt/bin/emacsclient"))))))
+
 (defvar ghostel-buffer-name-function)
 (defvar vterm-buffer-name-string)
 

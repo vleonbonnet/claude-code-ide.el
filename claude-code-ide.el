@@ -392,6 +392,15 @@ When nil (default), the terminal backend decides."
   :type 'boolean
   :group 'claude-code-ide)
 
+(defcustom claude-code-ide-editor nil
+  "Value of $EDITOR for the CLI, or nil to leave the environment alone.
+The CLI opens prompts in it (see `claude-code-ide-external-editor').  On
+Windows it cannot run a shell script, and then shows no error; give it the
+path of emacsclient there."
+  :type '(choice (const :tag "Inherit from Emacs" nil)
+                 (string :tag "Program"))
+  :group 'claude-code-ide)
+
 (defcustom claude-code-ide-external-editor-key "C-g"
   "Key with which Claude Code opens the prompt in the external editor.
 A key description, as `kbd' takes it.  Change it together with the key of
@@ -1471,7 +1480,9 @@ Signals an error if terminal fails to initialize."
                                  "TERM_PROGRAM=emacs"
                                  "FORCE_CODE_TERMINAL=true")
                            (when claude-code-ide-no-flicker
-                             (list "CLAUDE_CODE_NO_FLICKER=1")))))
+                             (list "CLAUDE_CODE_NO_FLICKER=1"))
+                           (when claude-code-ide-editor
+                             (list (concat "EDITOR=" claude-code-ide-editor))))))
     ;; Log the command for debugging
     (claude-code-ide-debug "Starting Claude with command: %s" claude-cmd)
     (claude-code-ide-debug "Working directory: %s" working-dir)
