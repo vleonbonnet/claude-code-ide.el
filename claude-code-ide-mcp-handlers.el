@@ -33,6 +33,7 @@
 (require 'ediff)
 (require 'claude-code-ide-diagnostics)
 (require 'claude-code-ide-debug)
+(require 'claude-code-ide-mcp-editor-tools)
 
 (declare-function claude-code-ide-mcp-complete-deferred "claude-code-ide-mcp" (session method result &optional unique-key))
 (declare-function claude-code-ide-mcp--get-current-session "claude-code-ide-mcp" ())
@@ -606,7 +607,8 @@ ARGUMENTS should contain:
         '(("openDiff" . claude-code-ide-mcp-handle-open-diff)
           ("closeAllDiffTabs" . claude-code-ide-mcp-handle-close-all-diff-tabs)))
     ,@(when (bound-and-true-p claude-code-ide-enable-execute-code)
-        '(("executeCode" . claude-code-ide-mcp-handle-execute-code)))))
+        '(("executeCode" . claude-code-ide-mcp-handle-execute-code)))
+    ,@(claude-code-ide-mcp-editor-tools-alist 'handler)))
 
 (setq claude-code-ide-mcp-tools (claude-code-ide-mcp--build-tool-list))
 
@@ -651,7 +653,8 @@ ARGUMENTS should contain:
         '(("executeCode" . ((type . "object")
                             (properties . ((code . ((type . "string")
                                                     (description . "Elisp expression to evaluate")))))
-                            (required . ["code"])))))))
+                            (required . ["code"])))))
+    ,@(claude-code-ide-mcp-editor-tools-alist 'schema)))
 
 (setq claude-code-ide-mcp-tool-schemas (claude-code-ide-mcp--build-tool-schemas))
 
@@ -664,7 +667,8 @@ ARGUMENTS should contain:
         '(("openDiff" . "Open a diff view comparing old and new file contents")
           ("closeAllDiffTabs" . "Close all open diff tabs in the current session")))
     ,@(when (bound-and-true-p claude-code-ide-enable-execute-code)
-        '(("executeCode" . "Evaluate an Elisp expression in Emacs and return the result")))))
+        '(("executeCode" . "Evaluate an Elisp expression in Emacs and return the result")))
+    ,@(claude-code-ide-mcp-editor-tools-alist 'description)))
 
 (setq claude-code-ide-mcp-tool-descriptions (claude-code-ide-mcp--build-tool-descriptions))
 

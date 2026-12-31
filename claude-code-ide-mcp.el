@@ -146,6 +146,9 @@ every session of that project.")
   "Buffer last reported to each session as opened, as (ANCHOR . BUFFER).
 See `claude-code-ide-mcp--buffer-anchor' for ANCHOR.")
 
+(defvar claude-code-ide-mcp--latest-selections (make-hash-table :test 'eq :weakness 'key)
+  "Last `selection_changed' parameters with text sent to each session.")
+
 (defvar-local claude-code-ide--session nil
   "The MCP session owned by this terminal buffer.
 Set in Claude Code terminal buffers only; this backpointer is the
@@ -330,6 +333,10 @@ its access follows the permissions of the directory it is in."
   "Send a JSON-RPC notification with METHOD and PARAMS to SESSION.
 SESSION is required; broadcasting to several instances is done by
 calling this once per session."
+  (when (and session
+             (equal method "selection_changed")
+             (not (string-empty-p (or (alist-get 'text params) ""))))
+    (puthash session params claude-code-ide-mcp--latest-selections))
   (when-let* ((client (and session
                            (claude-code-ide-mcp-session-client session))))
     (let ((message `((jsonrpc . "2.0")

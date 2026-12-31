@@ -3986,6 +3986,112 @@ and two functions: `display' shows a buffer in the selected window, and
               (setq buffer-file-name nil))))
       (claude-code-ide-tests--clear-processes))))
 
+(ert-deftest claude-code-ide-test-editor-tools-registered ()
+  "The editor tools are listed, with schemas, only on demand."
+  (cl-flet ((tools ()
+              (let ((claude-code-ide-mcp-tools nil)
+                    (claude-code-ide-mcp-tool-schemas nil)
+                    (claude-code-ide-mcp-tool-descriptions nil))
+                (alist-get 'tools (alist-get 'result (claude-code-ide-mcp--handle-tools-list 1 nil))))))
+    (let ((names '("getOpenEditors" "getLatestSelection" "getWorkspaceFolders"
+                   "checkDocumentDirty" "saveDocument"))
+          (before (tools))
+          (claude-code-ide-enable-editor-tools t))
+      (should-not (cl-intersection names (mapcar (lambda (tool) (alist-get 'name tool)) before)
+                                   :test #'equal))
+      (let ((after (tools)))
+        (should (= (length after) (+ (length before) 5)))
+        (dolist (name names)
+          (let ((tool (cl-find name after :key (lambda (tool) (alist-get 'name tool)) :test #'equal)))
+            (should (stringp (alist-get 'description tool)))
+            (should (equal (alist-get 'type (alist-get 'inputSchema tool)) "object"))))))))
+
+(defun claude-code-ide-tests--call-editor-tool (name arguments &optional session)
+  "Return the text that editor tool NAME answers to ARGUMENTS for SESSION."
+  (let ((claude-code-ide-enable-editor-tools t))
+    (alist-get 'text (car (funcall (alist-get name (claude-code-ide-mcp--build-tool-list)
+                                              nil nil #'equal)
+                                   arguments session)))))
+
+(ert-deftest claude-code-ide-test-editor-tools-documents ()
+  "Files are listed, checked and saved by their buffers."
+  (let* ((file (make-temp-file "claude-editor-tools" nil ".txt" "saved\n"))
+         (arguments `((filePath . ,file)))
+         (buffer (find-file-noselect file)))
+    (unwind-protect
+        (cl-flet ((state () (json-parse-string (claude-code-ide-tests--call-editor-tool
+                                                "checkDocumentDirty" arguments)
+                                               :object-type 'alist :false-object nil))
+                  (editor () (cl-find (buffer-name buffer)
+                                      (alist-get 'editors
+                                                 (json-parse-string (claude-code-ide-tests--call-editor-tool
+                                                                     "getOpenEditors" nil)
+                                                                    :object-type 'alist :false-object nil))
+                                      :key (lambda (editor) (alist-get 'name editor)) :test #'equal)))
+          ;; The most recently used buffers come first
+          (switch-to-buffer buffer)
+          (should (equal (state) '((isDirty) (exists . t))))
+          (should (equal (editor) `((name . ,(buffer-name buffer))
+                                    (filePath . ,(buffer-file-name buffer)) (isDirty))))
+          (with-current-buffer buffer
+            (insert "new "))
+          (should (equal (state) '((isDirty . t) (exists . t))))
+          (should (alist-get 'isDirty (editor)))
+          (let ((inhibit-message t))
+            (should (equal (claude-code-ide-tests--call-editor-tool "saveDocument" arguments) "SAVED")))
+          (should (equal (state) '((isDirty) (exists . t))))
+          (should (equal (with-temp-buffer (insert-file-contents file) (buffer-string))
+                         "new saved\n"))
+          (kill-buffer buffer)
+          (should (equal (state) '((isDirty) (exists))))
+          (should-error (claude-code-ide-tests--call-editor-tool "saveDocument" arguments)
+                        :type 'mcp-error)
+          (dolist (tool '("saveDocument" "checkDocumentDirty"))
+            (should-error (claude-code-ide-tests--call-editor-tool tool nil) :type 'mcp-error)))
+      (when (buffer-live-p buffer)
+        (with-current-buffer buffer (set-buffer-modified-p nil))
+        (kill-buffer buffer))
+      (delete-file file))))
+
+(ert-deftest claude-code-ide-test-editor-tools-open-editors-limit ()
+  "At most ten buffers are listed, and no internal ones."
+  (let ((buffers (mapcar (lambda (n) (generate-new-buffer (format "claude editor %d" n)))
+                         (number-sequence 1 12)))
+        (hidden (generate-new-buffer " claude hidden")))
+    (unwind-protect
+        (let ((editors (alist-get 'editors (json-parse-string
+                                            (claude-code-ide-tests--call-editor-tool
+                                             "getOpenEditors" nil)
+                                            :object-type 'alist :false-object nil))))
+          (should (= (length editors) 10))
+          (should-not (cl-find ?\s editors :key (lambda (editor) (aref (alist-get 'name editor) 0)))))
+      (mapc #'kill-buffer (cons hidden buffers)))))
+
+(ert-deftest claude-code-ide-test-editor-tools-session-state ()
+  "The latest region and the folder are those of the session that asks."
+  (claude-code-ide-tests--with-displayed-buffers
+   (cl-flet ((latest (session)
+               (json-parse-string (claude-code-ide-tests--call-editor-tool "getLatestSelection" nil session)
+                                  :object-type 'alist)))
+     (should-not (latest session))
+     (let ((other (claude-code-ide-tests--make-session project-dir)))
+       (claude-code-ide-mcp--send-notification
+        "selection_changed" '((text . "picked") (filePath . "/tmp/a")) session)
+       ;; Neither a later file nor a change of the session loses it
+       (display source)
+       (setf (claude-code-ide-mcp-session-last-used session) (1+ (float-time)))
+       (should (equal (alist-get 'text (latest session)) "picked"))
+       (should-not (latest other))
+       (should-not (latest nil)))
+     (cl-flet ((folders (session)
+                 (alist-get 'folders
+                            (json-parse-string (claude-code-ide-tests--call-editor-tool
+                                                "getWorkspaceFolders" nil session)
+                                               :object-type 'alist))))
+       (should (equal (folders nil) []))
+       (should (equal (folders session)
+                      [((uri . "file:///tmp/claude-displayed/") (name . "claude-displayed"))]))))))
+
 (ert-deftest claude-code-ide-test-deferred-stored-in-dispatch-session ()
   "A deferred tool response is filed under the instance that asked for it."
   (claude-code-ide-tests--clear-processes)
