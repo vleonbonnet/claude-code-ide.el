@@ -1,0 +1,192 @@
+#+title: Changes of this fork
+
+This fork of [[https://github.com/manzaltu/claude-code-ide.el][manzaltu/claude-code-ide.el]] adds the changes below, one commit each, on top of upstream's history. Every new behavior has an option, and the defaults keep upstream's behavior. The bug fixes have no option.
+
+* Installation
+
+With Elpaca:
+
+#+begin_src elisp
+(use-package claude-code-ide
+  :ensure (:host github :repo "vleonbonnet/claude-code-ide.el"))
+#+end_src
+
+* Options
+
+| Option                                          | Default     | Effect                                                               |
+|-------------------------------------------------+-------------+----------------------------------------------------------------------|
+| ~claude-code-ide-title-buffer-name-format~      | nil         | Name terminals after the title of their conversation                 |
+| ~claude-code-ide-name-conversations~            | nil         | Choose the identifier of each new conversation                       |
+| ~claude-code-ide-prompt-for-instance-name~      | t           | Ask for the name of an additional instance                           |
+| ~claude-code-ide-use-emacs-keys~                | nil         | Keep the Emacs meaning of =C-d= and =C-g=                            |
+| ~claude-code-ide-external-editor-key~           | "C-g"       | Key that opens the CLI's external editor                             |
+| ~claude-code-ide-editor~                        | nil         | =$EDITOR= of the CLI                                                 |
+| ~claude-code-ide-share-opened-file~             | t           | The new value ~displayed~ reports displayed buffers                  |
+| ~claude-code-ide-enable-editor-tools~           | nil         | Register five more tools of the VS Code extension                    |
+| ~claude-code-ide-diff-viewer~                   | ~ediff~     | The value ~diff-mode~ shows a change in one buffer                   |
+| ~claude-code-ide-diff-max-height~               | 0.4         | Largest share of the frame that this buffer takes                    |
+| ~claude-code-ide-desktop-save~                  | nil         | Keep conversations in the desktop file                               |
+| ~claude-code-ide-desktop-conversation-function~ | (function)  | Tell which conversation a terminal runs                              |
+| ~claude-code-ide-desktop-resume-function~       | (function)  | Resume a conversation                                                |
+| ~claude-code-ide-reflow-terminals~              | nil         | Repaint conversations at each new width                              |
+| ~claude-code-ide-reflow-width~                  | nil         | Width that terminals keep                                            |
+| ~claude-code-ide-reflow-timeout~                | 3.0         | Seconds a repaint may take                                           |
+| ~claude-code-ide-reflow-poll-delay~             | 0.05        | Seconds between two looks at a repaint                               |
+| ~claude-code-ide-reflow-log~                    | nil         | Record each repaint                                                  |
+
+* Instances
+
+** Command line on Windows
+
+The package quotes the system prompt with ~shell-quote-argument~, which escapes with backslashes when the shell is bash. The ghostel and eat backends then split the command line again with ~split-string-shell-command~. On Windows, ~shell-file-name-quote-list~ is nil whatever the shell, so the split kept the backslashes and cut the prompt at its spaces. A command line of 11 arguments became one of 59. The CLI refused it and exited before it drew anything. The vterm backend gives the whole line to a shell, so it did not have this error.
+
+** Commands return the terminal
+
+~claude-code-ide~, ~claude-code-ide-continue~ and ~claude-code-ide-resume~ return the buffer of the new terminal. While ~claude-code-ide-inhibit-display~ is non-nil, they do not display it. Other packages can bind it, for example to start an instance for a task in the background.
+
+** Identifier of the conversation
+
+The CLI chooses the identifier of a new conversation and does not tell Emacs. A package that looked for the newest transcript of the directory could take that of another instance started at the same time. With ~claude-code-ide-name-conversations~, the command line gets =--session-id= with a random UUID, and the terminal keeps it in ~claude-code-ide-conversation-id~. An instance that resumes or continues a conversation gets no new identifier, nor does one whose ~claude-code-ide-cli-extra-flags~ name a conversation.
+
+** Name of additional instances
+
+Upstream asks for a name when the project has an instance already. The name labels the lists of instances; the CLI never gets it. With ~claude-code-ide-prompt-for-instance-name~ set to nil, the instance takes the number that an empty answer gives. =C-u= still asks.
+
+** Buffer names from titles
+
+Upstream turns the titles off for ghostel, so that a buffer keeps the name of its directory. With several instances in one directory, the title says more. With ~claude-code-ide-title-buffer-name-format~, the title names the buffer behind a common prefix, by which the buffers can still be found. While the CLI has set no title, the buffer keeps its first name.
+
+* Keys and editor
+
+The CLI claims two keys that Emacs users need. =C-d= is its quit key: it cannot be changed, and it works even with text in the prompt. =C-g= opens the external editor. A normal shell needs both keys, so ghostel and vterm cannot keep them for Emacs everywhere.
+
+~claude-code-ide-emacs-keys-mode~ does so in the terminals of this package: =C-d= deletes the next character, =C-g= quits, and =C-c '= opens the external editor. It is a minor mode because ghostel installs a shared local map again each time it leaves its copy, char or line mode, which would remove a local map of our own. In those modes, and while vterm or eat show their text for reading, =C-d= and =C-g= have the backend's meaning.
+
+The keys go through the key encoder of the backend, which follows the keyboard protocol that the CLI turned on.
+
+~claude-code-ide-external-editor~ sends the key of the action =chat:externalEditor=. Set ~claude-code-ide-external-editor-key~ when =keybindings.json= of the CLI gives the action another key.
+
+On Windows the CLI is a native program and cannot run a shell script as =$EDITOR=. The external editor then does nothing, and no error shows. ~claude-code-ide-editor~ names a program for the CLI alone, such as the path of =emacsclient=.
+
+* What the CLI knows about the editor
+
+** Displayed buffers
+
+The CLI reads the notification =selection_changed= in two ways. With text, it is a selection. Without text, it is an opened file. The next prompt then mentions one or the other, and a new notification replaces the one before. Upstream sends the position of the cursor as well, which has no text: each movement of the cursor makes the CLI forget the selection and mention the file.
+
+With ~claude-code-ide-share-opened-file~ set to ~displayed~:
+
+- A window that starts to display a buffer reports it once to every instance of the buffer's project, as an opened file.
+- A buffer without a file is reported as well. Its =filePath= is =/ Emacs buffer 'NAME'=, which reads well in the sentence of the CLI: "the user opened the file / Emacs buffer 'NAME' in the IDE".
+- Commands send only regions, of any buffer of the project. The region stays with the CLI after it is deactivated, until a window displays another buffer.
+- When the reported buffer is killed or loses its last window, a notification without a file clears it. Otherwise the next prompt would mention a buffer that is gone.
+- A CLI that connects again gets the displayed buffer again.
+
+The command that clears the editor context (=C-c C-x=) works as before. The cleared buffer is reported again after another one was displayed.
+
+The state of each session is in a hash table that compares sessions by identity. The slots of a session change, for example the time of its last use, and an ~equal~ table would then not find it.
+
+** More tools of the VS Code extension
+
+~claude-code-ide-enable-editor-tools~ registers these tools under the names that the VS Code extension gives them:
+
+- =getOpenEditors= returns at most 10 buffers, the most recent first. Each has =name=, =isDirty= and, with a file, =filePath=.
+- =getLatestSelection= returns the last selection with text that the session got. So "do this to what I selected" still works after the user moved on.
+- =getWorkspaceFolders= returns the project directory of the session.
+- =checkDocumentDirty= and =saveDocument= check and save the buffer that visits a file.
+
+At present the CLI offers only =getDiagnostics= of all IDE tools to the model, so the model cannot call these. The CLI can still call them itself, and a later version may offer more of them.
+
+* File changes in one buffer
+
+The CLI sends =openDiff= with each request to change a file. Upstream shows an ediff session, with three windows and its own window configuration. With ~claude-code-ide-diff-viewer~ set to ~diff-mode~, the change is a unified diff in one buffer:
+
+- =C-c C-c= or =RET= accepts the change, =C-c C-k= or =q= refuses it. The CLI gets the same answers as from ediff.
+- An answer in the terminal arrives as =close_tab=, which removes the diff.
+- The diff is visible only while its session is in front: while the selected window of a visible frame shows the terminal of the session, or the diff itself. Elsewhere the window goes, the request waits, and the diff comes back with the terminal.
+- It is a side window at the top of the frame, over the whole width. So the terminal keeps its width, and the CLI does not repaint the conversation. Its height is at most ~claude-code-ide-diff-max-height~ of the frame.
+- The focus of the frame does not count. Otherwise a switch to another application and back would resize the terminal twice.
+
+The hooks that follow the windows exist only while a change waits for its answer.
+
+* Conversations in the desktop file
+
+=desktop.el= restores buffers, and ghostel has a handler for its own terminals. That handler skips terminals that run a command, and the saved command line would be wrong here: it holds the port of a server that is gone, and =--continue= takes whatever conversation is the latest by then.
+
+With ~claude-code-ide-desktop-save~, the desktop file keeps the identifier and the directory of the conversation. ~claude-code-ide-desktop-restore~ is the handler: it returns the terminal that runs the conversation already, or resumes it in a new one, without a window or a prompt. Desktop then puts the buffer into its window. Point, mark and the read-only state in the desktop file belong to the old terminal, so they are not applied to the new one. The handler gives the data of other terminals to ghostel's handler.
+
+** Setup
+
+With this setup alone, the package knows only the conversation that a terminal was started with, not one that the user switched to in the CLI. A package that follows the CLI can say so with ~claude-code-ide-desktop-conversation-function~ and resume with ~claude-code-ide-desktop-resume-function~.
+
+#+begin_src elisp
+(setopt claude-code-ide-name-conversations t
+        claude-code-ide-desktop-save t)
+(with-eval-after-load 'ghostel
+  (setf (alist-get 'ghostel-mode desktop-buffer-mode-handlers)
+        #'claude-code-ide-desktop-restore))
+#+end_src
+
+* Repaint at a new width
+
+** Problem
+
+The CLI breaks its lines itself. When the width changes, it repaints only the rows on the screen. The scrollback keeps the breaks of the old width, and the end of the conversation is there twice.
+
+The CLI also draws again after each resize. When its live area is taller than the terminal, it cannot move the cursor up far enough, and each drawing leaves a copy of the frame in the scrollback ([[https://github.com/anthropics/claude-code/issues/51828][claude-code#51828]], still open in version 2.1.318). A menu at the bottom of the frame, the minibuffer or a split changes the height twice, so each costs two drawings and up to two copies. A shorter terminal also overflows sooner, so that long replies are copied even without a resize.
+
+** Repaint of the whole conversation
+
+With ~claude-code-ide-reflow-terminals~, new terminals of the ghostel backend start with ~claude-code-ide-reflow-mode~. It needs Ghostel 0.65 or later, whose ~ghostel--resize-function~ gives the size to the mode instead of to the terminal. On a new width:
+
+1. The mode waits 0.15 s for the windows to settle.
+2. It gives the terminal 2048 rows, the largest number the CLI accepts, and writes a mark on the last row. The CLI clears the screen and repaints everything that fits, which erases the mark.
+3. Ghostel's renderer draws this into a buffer that is not displayed. The terminal's own buffer keeps the old text.
+4. When the repaint holds every record of the old conversation, in order, the mode clears the scrollback and shows the new text. Otherwise it keeps the scrollback.
+
+~claude-code-ide-reflow-buffer~ does the same at the present width.
+
+Blank rows at the end do not prove that a repaint is complete: in a stress test, version 2.1.288 reported success and had dropped about 1800 of the older rows. So the texts are compared:
+
+- Text is compared without white space.
+- A complete table is compared cell by cell, because its borders and its rows depend on the width. The separators between the cells stay, so that a missing cell or a moved row shows. A damaged or unknown table is compared as text.
+- The prompt, the activity indicator and an open question are not part of the conversation. A question can be taller than the screen: its last line identifies it, and its selected choice locates its start. A line that starts with ">" is a prompt only below a rule.
+
+A conversation that needs more than 2048 rows, one with images, and a terminal in copy, Emacs or line mode are only resized.
+
+** Nothing waits for the CLI
+
+Each look at the repaint draws once and returns to Emacs. ~claude-code-ide-reflow-timeout~ is a limit on the clock, also when the CLI never ends a synchronized frame. A newer width, input, the end of the mode and the end of the terminal cancel the repaint. Input does so before it reaches the CLI. Each timer holds the identity of its repaint, so that a late one cannot finish a newer repaint.
+
+A repaint that fails for a passing reason is tried again, at most three times for each request. For that, the terminal has to show new output and a prompt, and to stay the same for 0.3 s.
+
+After a repaint that failed, the CLI draws again because the terminal gets its size back. That drawing looked like new output, and one change of the width repainted the conversation four times. The mode now keeps the index of the first record that was missing, and a digest of the records up to it. While these are the same, another repaint would fail as well, so none is tried.
+
+** Rows only grow
+
+In a terminal of the mode, a shorter window changes nothing for the CLI: the window shows the last rows. A taller window makes the terminal taller. On the alternate screen the terminal follows its windows exactly, because fullscreen programs lay out to it.
+
+~claude-code-ide-prevent-reflow-glitch~ of upstream has a similar aim, but keeps the rows also when the window grows. It does not apply to these terminals.
+
+** Fixed width
+
+A conversation of more than 2048 rows cannot be repainted. Each split of a window changes the width, and ghostel then wraps such a conversation again, in the middle of words. With ~claude-code-ide-reflow-width~, a terminal keeps the width it starts with. A narrower window cuts the rows at its right edge. ~claude-code-ide-reflow-fit-width~ gives a terminal the width of the selected window, and keeps that one.
+
+The value can be a function of the terminal's buffer, such as one that returns the width of a window that is not split.
+
+** Log
+
+With ~claude-code-ide-reflow-log~, the buffer =*Claude reflow log*= records the last 200 repaints: size, outcome, number and time of the steps, and the index of the first record that was missing. It holds no text of the conversation. A repaint of 0.5 s or more is also reported in the echo area.
+
+** Advice on ghostel
+
+Ghostel has no hook that runs after a redraw or before input. So the mode advises ~ghostel--redraw-now~ and ~ghostel--on-user-input~, only while a terminal uses it.
+
+* Tests
+
+=scripts/compile-and-test.sh= runs each test file in its own Emacs. The tests of the repaint need the real ghostel, while the other tests replace it by a mock. Without ghostel on the load path they are skipped. Two of them also need its native module, in the directory that =GHOSTEL_MODULE_DIR= names:
+
+#+begin_src sh
+GHOSTEL_MODULE_DIR=DIR emacs -batch -L . -L GHOSTEL/lisp -L COMPAT -l ert \
+  -l claude-code-ide-reflow-tests.el -f ert-run-tests-batch-and-exit
+#+end_src
