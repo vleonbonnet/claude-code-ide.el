@@ -4139,6 +4139,231 @@ and two functions: `display' shows a buffer in the selected window, and
   ;; A nil session also has no diffs to report
   (should-not (claude-code-ide-mcp--get-active-diffs nil)))
 
+(defun claude-code-ide-tests--diff-bars ()
+  "Return the windows of the selected frame that were made for a diff."
+  (cl-remove-if-not (lambda (window) (window-parameter window 'claude-code-ide-diff))
+                    (window-list nil 'never)))
+
+(defmacro claude-code-ide-tests--with-diff-frame (&rest body)
+  "Run BODY in a frame with a sidebar, a terminal and another window.
+BODY sees `terminal-window', `other-window', `session', whose terminal
+the first one shows, and `file'.  Its function `open' sends the session an
+openDiff for FILE with a tab name, and returns the review buffer, and
+`answers' returns the answers so far, newest first."
+  (declare (indent 0) (debug t))
+  `(let* ((claude-code-ide-diff-viewer 'diff-mode)
+          (claude-code-ide-diff--buffers nil)
+          (window-sides-vertical nil)
+          (inhibit-message t)
+          (terminal (generate-new-buffer "*claude test terminal*"))
+          (other (generate-new-buffer "other.el"))
+          (sidebar (generate-new-buffer "*claude test sidebar*"))
+          (file (make-temp-file "claude-diff" nil ".el" "old line\n"))
+          (answers nil)
+          terminal-window other-window)
+     (claude-code-ide-tests--clear-processes)
+     (unwind-protect
+         (save-window-excursion
+           (cl-letf (((symbol-function 'claude-code-ide-mcp-complete-deferred)
+                      (lambda (_session tool result key)
+                        (push (cons tool (cons key (mapcar (lambda (item) (alist-get 'text item)) result)))
+                              answers))))
+             (delete-other-windows)
+             (display-buffer-in-side-window sidebar '((side . left) (window-width . 20)))
+             (setq terminal-window (selected-window))
+             (set-window-buffer terminal-window terminal)
+             (setq other-window (split-window-right nil terminal-window))
+             (set-window-buffer other-window other)
+             (let ((session (claude-code-ide-tests--make-session "/tmp/claude-diff/" :buffer terminal)))
+               (cl-flet ((answers () answers)
+                         (open (tab)
+                           (let ((result (funcall (alist-get "openDiff" (claude-code-ide-mcp--build-tool-list)
+                                                             nil nil #'equal)
+                                                  `((old_file_path . ,file) (new_file_path . ,file)
+                                                    (new_file_contents . "new line\n") (tab_name . ,tab))
+                                                  session)))
+                             (should (alist-get 'deferred result))
+                             (should (equal (alist-get 'unique-key result) tab))
+                             (alist-get 'review-buffer
+                                        (gethash tab (claude-code-ide-mcp-session-active-diffs session))))))
+                 (ignore #'answers other-window)
+                 ,@body))))
+       (claude-code-ide-diff--set-pending
+        (progn (mapc #'kill-buffer (cl-remove-if-not #'buffer-live-p claude-code-ide-diff--buffers)) nil))
+       (mapc #'kill-buffer (list sidebar other terminal))
+       (delete-file file)
+       (claude-code-ide-tests--clear-processes))))
+
+(ert-deftest claude-code-ide-test-diff-viewer-option ()
+  "The option chooses the handler that shows a change."
+  (cl-flet ((handler ()
+              (alist-get "openDiff" (claude-code-ide-mcp--build-tool-list) nil nil #'equal)))
+    (should (eq (handler) 'claude-code-ide-mcp-handle-open-diff))
+    (let ((claude-code-ide-diff-viewer 'diff-mode))
+      (should (eq (handler) 'claude-code-ide-diff-handle-open-diff))
+      (should-error (claude-code-ide-diff-handle-open-diff
+                     '((old_file_path . "/tmp/a") (new_file_contents . "") (tab_name . "tab")) nil)
+                    :type 'mcp-error)
+      (claude-code-ide-tests--with-diff-frame
+       (should-error (claude-code-ide-diff-handle-open-diff '((old_file_path . "/tmp/a")) session)
+                     :type 'mcp-error))
+      (let ((claude-code-ide-use-ide-diff nil))
+        (should-not (handler))))))
+
+(ert-deftest claude-code-ide-test-diff-waits-for-its-terminal ()
+  "A change shows nothing until the terminal of its session is selected."
+  (claude-code-ide-tests--with-diff-frame
+   (select-window other-window)
+   (let ((windows (length (window-list nil 'never)))
+         (width (window-total-width terminal-window))
+         (diff (open "tab-1")))
+     (should (buffer-live-p diff))
+     (should-not (get-buffer-window diff t))
+     (should (= (length (window-list nil 'never)) windows))
+     (select-window terminal-window)
+     (claude-code-ide-diff--sync)
+     (let ((bar (get-buffer-window diff)))
+       (should (equal (claude-code-ide-tests--diff-bars) (list bar)))
+       (should (eq (window-parameter bar 'window-side) 'top))
+       (should (eq (selected-window) terminal-window))
+       ;; It spans the frame, so the terminal is not resized
+       (should (= (window-total-width terminal-window) width))
+       (should (<= (window-total-height bar)
+                   (floor (* claude-code-ide-diff-max-height (frame-height)))))))))
+
+(ert-deftest claude-code-ide-test-diff-shows-at-once-in-front ()
+  "A change shows at once when its terminal is selected, and stays unselected."
+  (claude-code-ide-tests--with-diff-frame
+   (select-window terminal-window)
+   (let ((diff (open "tab-1")))
+     (should (eq (window-parameter (get-buffer-window diff) 'window-side) 'top))
+     (should (eq (selected-window) terminal-window)))))
+
+(ert-deftest claude-code-ide-test-diff-hides-and-comes-back ()
+  "A change goes with its terminal, without an answer, and comes back."
+  (claude-code-ide-tests--with-diff-frame
+   (select-window terminal-window)
+   (let ((diff (open "tab-1")))
+     (select-window (get-buffer-window diff))
+     (claude-code-ide-diff--sync)
+     (should (get-buffer-window diff))
+     (select-window other-window)
+     (claude-code-ide-diff--sync)
+     (should-not (claude-code-ide-tests--diff-bars))
+     (should (buffer-live-p diff))
+     (should (gethash "tab-1" (claude-code-ide-mcp-session-active-diffs session)))
+     (should-not (answers))
+     (select-window terminal-window)
+     (claude-code-ide-diff--sync)
+     (should (get-buffer-window diff)))))
+
+(ert-deftest claude-code-ide-test-diff-of-another-session-stays-hidden ()
+  "The terminal of another session does not show the change."
+  (claude-code-ide-tests--with-diff-frame
+   (let ((second (generate-new-buffer "*claude test second*")))
+     (unwind-protect
+         (progn
+           (select-window other-window)
+           (let ((diff (open "tab-1")))
+             (set-window-buffer other-window second)
+             (claude-code-ide-diff--sync)
+             (should-not (get-buffer-window diff t))))
+       (kill-buffer second)))))
+
+(ert-deftest claude-code-ide-test-diff-same-tab-name-in-two-sessions ()
+  "Sessions that use the same tab name review separate buffers."
+  (claude-code-ide-tests--with-diff-frame
+   (select-window other-window)
+   (let* ((diff (open "tab-1"))
+          (first session)
+          (session (claude-code-ide-tests--make-session "/tmp/claude-diff/"))
+          (second (claude-code-ide-diff-handle-open-diff
+                   `((old_file_path . ,file) (new_file_contents . "") (tab_name . "tab-1")) session)))
+     (should second)
+     (should (eq (buffer-local-value 'claude-code-ide-diff--session diff) first))
+     (should (= (length claude-code-ide-diff--buffers) 2)))))
+
+(ert-deftest claude-code-ide-test-diff-answers ()
+  "An answer in the diff reaches the CLI and removes the diff."
+  (claude-code-ide-tests--with-diff-frame
+   (select-window terminal-window)
+   (let ((windows (length (window-list nil 'never))))
+     (with-current-buffer (open "tab-1")
+       (should (eq (key-binding (kbd "RET")) 'claude-code-ide-diff-accept))
+       (should (eq (key-binding (kbd "q")) 'claude-code-ide-diff-reject))
+       (claude-code-ide-diff-accept)
+       (should-not (claude-code-ide-tests--diff-bars)))
+     (let ((diff (open "tab-2")))
+       (with-current-buffer diff
+         (claude-code-ide-diff-reject))
+       (should-not (buffer-live-p diff)))
+     (should (equal (answers) '(("openDiff" "tab-2" "DIFF_REJECTED" "tab-2")
+                                ("openDiff" "tab-1" "FILE_SAVED" "new line\n"))))
+     (should (= (length (window-list nil 'never)) windows))
+     (should (= (hash-table-count (claude-code-ide-mcp-session-active-diffs session)) 0)))
+   (with-temp-buffer
+     (should-error (claude-code-ide-diff-accept) :type 'user-error))))
+
+(ert-deftest claude-code-ide-test-diff-close-tab-removes-bar ()
+  "An answer in the terminal arrives as close_tab, which removes the diff."
+  (claude-code-ide-tests--with-diff-frame
+   (select-window terminal-window)
+   (let ((diff (open "tab-1")))
+     (claude-code-ide-mcp-handle-close-tab '((tab_name . "tab-1")) session)
+     (should-not (buffer-live-p diff))
+     (should-not (claude-code-ide-tests--diff-bars))
+     (should (eq (selected-window) terminal-window))
+     (should (= (hash-table-count (claude-code-ide-mcp-session-active-diffs session)) 0))
+     ;; The same tab name replaces a pending change
+     (let ((first (open "tab-1"))
+           (second (open "tab-1")))
+       (should-not (buffer-live-p first))
+       (should (equal claude-code-ide-diff--buffers (list second)))))))
+
+(ert-deftest claude-code-ide-test-diff-hooks-follow-pending ()
+  "Windows are followed only while a change waits for its answer."
+  (claude-code-ide-tests--with-diff-frame
+   (cl-flet ((installed ()
+               (cl-count-if (lambda (hook) (memq #'claude-code-ide-diff--sync (default-value hook)))
+                            '(window-selection-change-functions window-buffer-change-functions))))
+     (should (= (installed) 0))
+     (let ((first (open "tab-1"))
+           (second (open "tab-2")))
+       (should (= (installed) 2))
+       (with-current-buffer first
+         (claude-code-ide-diff-accept))
+       (should (= (installed) 2))
+       ;; Killed by hand, without an answer
+       (kill-buffer second)
+       (claude-code-ide-diff--sync)
+       (should (= (installed) 0))))))
+
+(ert-deftest claude-code-ide-test-diff-render ()
+  "A change is a unified diff, made without touching the user's *Diff*."
+  (let ((file (make-temp-file "claude-diff" nil ".txt" "one\ntwo\n"))
+        (mine (get-buffer-create "*Diff*")))
+    (unwind-protect
+        (progn
+          (with-current-buffer mine
+            (let ((inhibit-read-only t))
+              (erase-buffer)
+              (insert "mine")))
+          (let ((diff (claude-code-ide-diff--render file "one\nthree\n")))
+            (should (string-match-p "^@@ -1,2 \\+1,2 @@\n one\n-two\n\\+three\n" diff)))
+          (should (buffer-live-p mine))
+          (should (equal (with-current-buffer mine (buffer-string)) "mine"))
+          (delete-file file)
+          (should (equal (claude-code-ide-diff--render file "one\ntwo\n")
+                         (format "--- /dev/null\n+++ %s\n@@ -0,0 +1,2 @@\n+one\n+two\n" file)))
+          (should (equal (claude-code-ide-diff--render file "one")
+                         (format "--- /dev/null\n+++ %s\n@@ -0,0 +1,1 @@\n+one\n\\ No newline at end of file\n"
+                                 file)))
+          (should (equal (claude-code-ide-diff--render file "")
+                         (format "--- /dev/null\n+++ %s\n" file))))
+      (kill-buffer mine)
+      (when (file-exists-p file)
+        (delete-file file)))))
+
 (ert-deftest claude-code-ide-test-close-tab-session-scoping ()
   "A close_tab only closes diffs owned by the requesting instance."
   (claude-code-ide-tests--clear-processes)

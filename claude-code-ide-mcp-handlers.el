@@ -33,6 +33,7 @@
 (require 'ediff)
 (require 'claude-code-ide-diagnostics)
 (require 'claude-code-ide-debug)
+(require 'claude-code-ide-diff)
 (require 'claude-code-ide-mcp-editor-tools)
 
 (declare-function claude-code-ide-mcp-complete-deferred "claude-code-ide-mcp" (session method result &optional unique-key))
@@ -557,6 +558,8 @@ lexically, and diff-info's stored session serves as a backstop."
           (when (and buf (buffer-live-p buf))
             (claude-code-ide-debug "Killing ediff auxiliary buffer: %s" (buffer-name buf))
             (kill-buffer buf)))
+        (when-let* ((review-buffer (alist-get 'review-buffer diff-info)))
+          (claude-code-ide-diff-close review-buffer))
         ;; Kill the temporary buffer (buffer B)
         (when (and buffer-B (buffer-live-p buffer-B))
           (kill-buffer buffer-B))
@@ -604,7 +607,9 @@ ARGUMENTS should contain:
     ("getDiagnostics" . claude-code-ide-mcp-handle-get-diagnostics)
     ("close_tab" . claude-code-ide-mcp-handle-close-tab)
     ,@(when (bound-and-true-p claude-code-ide-use-ide-diff)
-        '(("openDiff" . claude-code-ide-mcp-handle-open-diff)
+        `(("openDiff" . ,(if (eq claude-code-ide-diff-viewer 'diff-mode)
+                             #'claude-code-ide-diff-handle-open-diff
+                           #'claude-code-ide-mcp-handle-open-diff))
           ("closeAllDiffTabs" . claude-code-ide-mcp-handle-close-all-diff-tabs)))
     ,@(when (bound-and-true-p claude-code-ide-enable-execute-code)
         '(("executeCode" . claude-code-ide-mcp-handle-execute-code)))
