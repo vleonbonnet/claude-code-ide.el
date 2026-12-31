@@ -20,7 +20,14 @@ This package integrates Claude Code CLI with Emacs via WebSocket and the Model C
 - `claude-code-ide-diagnostics.el` - Flycheck integration
 - `claude-code-ide-transient.el` - Transient menu interface
 - `claude-code-ide-debug.el` - Debug logging utilities
+- `claude-code-ide-desktop.el` - Conversations kept in the file of `desktop.el`
+- `claude-code-ide-diff.el` - File changes in one diff buffer, instead of ediff
+- `claude-code-ide-mcp-editor-tools.el` - MCP tools on open buffers and the latest selection
+- `claude-code-ide-reflow.el` - Repaint of conversations when the terminal's width changes
 - `claude-code-ide-tests.el` - ERT test suite with mocks
+- `claude-code-ide-reflow-tests.el` - Tests of the reflow, which need the real ghostel
+
+`FORK.org` describes what this fork adds, and why. Describe each new feature there, not in the README or the changelog.
 
 ## Hooks
 
@@ -75,6 +82,11 @@ Tests use mocks for external dependencies (vterm, websocket) to run in batch mod
 - Core functionality (session management, CLI detection)
 - MCP handlers (file operations, diagnostics)
 - Edge cases (side windows, multiple sessions)
+
+Each `*-tests.el` file runs in its own Emacs, as `claude-code-ide-tests.el` replaces ghostel by a mock while the reflow tests need the real one. Without ghostel on the load path they are skipped. With its native module in the directory that `GHOSTEL_MODULE_DIR` names, two more run:
+```bash
+GHOSTEL_MODULE_DIR=DIR emacs -batch -L . -L GHOSTEL/lisp -L COMPAT -l ert -l claude-code-ide-reflow-tests.el -f ert-run-tests-batch-and-exit
+```
 
 Tests must pass both from source and byte-compiled: `scripts/compile-and-test.sh` (the Stop hook) compiles every file before running them. Compiled package code inlines the real `claude-code-ide-debug` macro, so the stub function in the test file is not called there; tests that inspect debug output use `claude-code-ide-tests--debug-log-of`, which captures both forms.
 
