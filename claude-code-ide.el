@@ -65,6 +65,7 @@
 (require 'claude-code-ide-transient)
 (require 'claude-code-ide-mcp-server)
 (require 'claude-code-ide-emacs-tools)
+(require 'claude-code-ide-desktop)
 (require 'claude-code-ide-reflow)
 
 ;; External variable declarations
@@ -1746,6 +1747,7 @@ This function handles:
               ;; Set up terminal keybindings
               (claude-code-ide--setup-terminal-keybindings)
               (claude-code-ide-reflow-setup-terminal)
+              (claude-code-ide-desktop-setup-terminal)
               ;; Add terminal-specific exit hooks
               (cond
                ((eq claude-code-ide-terminal-backend 'vterm)

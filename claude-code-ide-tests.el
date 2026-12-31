@@ -192,6 +192,7 @@ non-nil."
               ghostel--term-rows (cdr size))))))
 
 (provide (quote ghostel))
+(provide (quote ghostel-desktop))
 
 ;; === Mock evil-ghostel module ===
 ;; These stand in for the evil-ghostel package's variables so the ESC
@@ -951,6 +952,131 @@ Their buffers are in `claude-code-ide-tests--started' and those shown in
            (should (= prompts 1))
            (let ((current-prefix-arg '(4)))
              (should (equal (start) "review-2")))))))))
+
+(defvar desktop-save-buffer)
+(defvar ghostel--managed-buffer-name)
+
+(defmacro claude-code-ide-tests--with-desktop (&rest body)
+  "Run BODY with stub terminals of the ghostel backend that desktop saves.
+BODY sees `directory', where the CLI runs, and three functions: `start'
+starts an instance and returns its terminal, `save' returns what desktop
+keeps of a terminal, and `restore' brings such data back under a name."
+  (declare (indent 0) (debug t))
+  `(let ((claude-code-ide-desktop-save t)
+         (claude-code-ide-name-conversations t)
+         (directory (file-name-as-directory (make-temp-file "claude-desktop" t)))
+         (shielded '()))
+     (unwind-protect
+         (claude-code-ide-tests--with-stub-terminals
+          (cl-letf (((symbol-function 'claude-code-ide--get-working-directory)
+                     (lambda ()
+                       (if-let* ((project (run-hook-with-args-until-success
+                                           'project-find-functions default-directory)))
+                           (cdr project)
+                         default-directory)))
+                    ((symbol-function 'claude-code-ide--setup-terminal-keybindings)
+                     (lambda () (setq major-mode 'ghostel-mode)))
+                    ((symbol-function 'ghostel-desktop--shield-replay)
+                     (lambda (buffer) (push buffer shielded))))
+            (cl-flet ((start () (let ((default-directory directory)
+                                      (project-find-functions nil))
+                                  (claude-code-ide)))
+                      (save (buffer)
+                        (with-current-buffer buffer
+                          (setq default-directory directory)
+                          ;; As it comes back from the desktop file
+                          (read (prin1-to-string (funcall desktop-save-buffer directory)))))
+                      (restore (name data) (claude-code-ide-desktop-restore nil name data)))
+              ,@body)))
+       (delete-directory directory t))))
+
+(ert-deftest claude-code-ide-test-desktop-round-trip ()
+  "A saved conversation is resumed by its identifier, without a window."
+  (claude-code-ide-tests--with-desktop
+   (let* ((claude-code-ide-cli-extra-flags "--verbose")
+          (claude-code-ide-terminal-backend 'vterm)
+          (terminal (start))
+          (id (buffer-local-value 'claude-code-ide-conversation-id terminal))
+          (data (save terminal)))
+     (should id)
+     (should (equal data (list :version 1 :frontend 'claude-code-ide
+                               :directory directory :session-id id)))
+     ;; It still runs, so nothing is started
+     (should (eq (restore "*claude* again" data) terminal))
+     (should (= (length claude-code-ide-tests--started) 1))
+     (claude-code-ide--cleanup-all-sessions)
+     (setq claude-code-ide-tests--displayed nil)
+     (let (buffer backend)
+       (cl-letf* ((create (symbol-function 'claude-code-ide--create-terminal-session))
+                  ((symbol-function 'claude-code-ide--create-terminal-session)
+                   (lambda (&rest args)
+                     (setq backend claude-code-ide-terminal-backend)
+                     (apply create args)))
+                  ((symbol-function 'read-string)
+                   (lambda (&rest _) (ert-fail "Prompt while restoring"))))
+         (start)
+         (setq claude-code-ide-tests--displayed nil)
+         (let ((current-prefix-arg '(4)))
+           (setq buffer (restore "*claude* saved title" data))))
+       (should (eq backend 'ghostel))
+       (should (eq buffer (caar claude-code-ide-tests--started)))
+       (should (equal (cdar claude-code-ide-tests--started) (concat "--verbose --resume " id)))
+       (should-not claude-code-ide-tests--displayed)
+       (should (equal (buffer-name buffer) "*claude* saved title"))
+       (should (equal (buffer-local-value 'ghostel--managed-buffer-name buffer)
+                      "*claude* saved title"))
+       (should (eq (car shielded) buffer))
+       ;; The new terminal can be saved again
+       (should (equal (save buffer) data))
+       (should (equal claude-code-ide-cli-extra-flags "--verbose"))))))
+
+(ert-deftest claude-code-ide-test-desktop-functions ()
+  "Another package may tell the conversation and resume it."
+  (claude-code-ide-tests--with-desktop
+   (let* ((claude-code-ide-desktop-conversation-function (lambda () "switched-to"))
+          (data (save (start)))
+          (resumed nil)
+          (claude-code-ide-desktop-resume-function
+           (lambda (id directory)
+             (setq resumed (list id directory claude-code-ide-inhibit-display))
+             (get-buffer-create "*resumed*"))))
+     (should (equal (plist-get data :session-id) "switched-to"))
+     (claude-code-ide--cleanup-all-sessions)
+     (unwind-protect
+         (progn
+           (should (equal (buffer-name (restore "*claude* saved" data)) "*claude* saved"))
+           (should (equal resumed (list "switched-to" directory t))))
+       (when (get-buffer "*claude* saved")
+         (kill-buffer "*claude* saved"))))))
+
+(ert-deftest claude-code-ide-test-desktop-unusable-data ()
+  "Data that names no conversation starts none, and other data is ghostel's."
+  (claude-code-ide-tests--with-desktop
+   (let ((data (list :version 1 :frontend 'claude-code-ide :directory directory :session-id "1234")))
+     (dolist (change '((:session-id nil) (:session-id "") (:version 2)
+                       (:directory nil) (:directory "/nowhere/at/all/")
+                       (:directory "/ssh:host.invalid:/tmp/")))
+       (should-error (restore "x" (plist-put (copy-sequence data) (car change) (cadr change)))))
+     (should-not claude-code-ide-tests--started)
+     (cl-letf (((symbol-function 'ghostel-desktop-restore-buffer)
+                (lambda (&rest args) (cons 'ghostel args))))
+       (should (equal (restore "shell" '("~/" ((kind . term))))
+                      '(ghostel nil "shell" ("~/" ((kind . term))))))))))
+
+(ert-deftest claude-code-ide-test-desktop-save-option ()
+  "Only terminals of the ghostel backend are kept, and only on demand."
+  (with-temp-buffer
+    (setq major-mode 'ghostel-mode)
+    (let ((claude-code-ide-desktop-save nil))
+      (claude-code-ide-desktop-setup-terminal)
+      (should-not (local-variable-p 'desktop-save-buffer)))
+    (let ((claude-code-ide-desktop-save t))
+      (setq major-mode 'vterm-mode)
+      (claude-code-ide-desktop-setup-terminal)
+      (should-not (local-variable-p 'desktop-save-buffer))
+      (setq major-mode 'ghostel-mode)
+      (claude-code-ide-desktop-setup-terminal)
+      (should (eq desktop-save-buffer #'claude-code-ide-desktop--save)))))
 
 (defvar claude-code-ide-tests--environment nil
   "Environment of the CLI in `claude-code-ide-tests--with-ghostel-terminal'.")
