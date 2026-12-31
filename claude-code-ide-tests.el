@@ -899,6 +899,61 @@ Their buffers are in `claude-code-ide-tests--started' and those shown in
      (should (claude-code-ide--buffer-session buffer))
      (should-not claude-code-ide-tests--displayed))))
 
+(defvar claude-code-ide-tests--environment nil
+  "Environment of the CLI in `claude-code-ide-tests--with-ghostel-terminal'.")
+
+(defmacro claude-code-ide-tests--with-ghostel-terminal (&rest body)
+  "Run BODY in a terminal of the ghostel backend that runs no CLI.
+`claude-code-ide-tests--environment' holds the environment it would get."
+  (declare (indent 0) (debug t))
+  `(let ((claude-code-ide-terminal-backend 'ghostel)
+         (claude-code-ide-tests--environment nil))
+     (cl-letf (((symbol-function 'claude-code-ide--terminal-ensure-backend) #'ignore)
+               ((symbol-function 'claude-code-ide--build-claude-command)
+                (lambda (&rest _) "claude"))
+               ((symbol-function 'ghostel-exec)
+                (lambda (buffer &rest _)
+                  (setq claude-code-ide-tests--environment process-environment)
+                  ;; As `ghostel-mode' does
+                  (kill-all-local-variables)
+                  (start-process "mock-ghostel" buffer "sleep" "30"))))
+       (let ((terminal (car (claude-code-ide--create-terminal-session
+                             "*test-ghostel*" temporary-file-directory 12345 nil nil "test"))))
+         (unwind-protect
+             (with-current-buffer terminal ,@body)
+           (delete-process (get-buffer-process terminal))
+           (kill-buffer terminal))))))
+
+(defvar ghostel-buffer-name-function)
+(defvar vterm-buffer-name-string)
+
+(ert-deftest claude-code-ide-test-title-buffer-name-ghostel ()
+  "A ghostel terminal keeps its name, or takes the format's with the title."
+  (let ((ghostel-buffer-name-function 'other-terminals))
+    (claude-code-ide-tests--with-ghostel-terminal
+     (should-not (local-variable-p 'ghostel-buffer-name-function))
+     (should-not (symbol-value 'ghostel-set-title-function)))
+    (let ((claude-code-ide-title-buffer-name-format "*claude* %s"))
+      (claude-code-ide-tests--with-ghostel-terminal
+       (should (equal (funcall ghostel-buffer-name-function "Fix the parser")
+                      "*claude* Fix the parser"))
+       ;; Ghostel then gives the buffer its first name back
+       (should-not (funcall ghostel-buffer-name-function nil))))
+    (should (eq ghostel-buffer-name-function 'other-terminals))))
+
+(ert-deftest claude-code-ide-test-title-buffer-name-vterm ()
+  "A vterm terminal takes the format, or leaves vterm's own setting."
+  (let ((claude-code-ide-vterm-anti-flicker nil)
+        (vterm-buffer-name-string "vterm %s"))
+    (with-temp-buffer
+      (let ((claude-code-ide-title-buffer-name-format nil))
+        (claude-code-ide--configure-vterm-buffer)
+        (should (equal vterm-buffer-name-string "vterm %s")))
+      (let ((claude-code-ide-title-buffer-name-format "*claude* %s"))
+        (claude-code-ide--configure-vterm-buffer)
+        (should (equal vterm-buffer-name-string "*claude* %s"))))
+    (should (equal vterm-buffer-name-string "vterm %s"))))
+
 (ert-deftest claude-code-ide-test-ghostel-evil-escape-override ()
   "Test that the ghostel evil ESC routing is overridden per buffer."
   ;; Overrides the buffer-local escape mode when evil-ghostel-mode is on.

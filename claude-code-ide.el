@@ -71,9 +71,11 @@
 (defvar eat--synchronize-scroll-function)
 (defvar vterm-shell)
 (defvar vterm-environment)
+(defvar vterm-buffer-name-string)
 (defvar eat-term-name)
 (defvar vterm--process)
 (defvar vterm-copy-mode)
+(defvar ghostel-buffer-name-function)
 (defvar ghostel-set-title-function)
 (defvar ghostel-enable-title-tracking)
 (defvar ghostel-kill-buffer-on-exit)
@@ -344,6 +346,18 @@ a more stable viewing experience when working with multiple windows."
   :type 'boolean
   :group 'claude-code-ide)
 
+(defcustom claude-code-ide-title-buffer-name-format nil
+  "Format of the terminal's buffer name while Claude Code sets a title.
+Claude Code sets a title that sums up the conversation.  With a string
+such as \"*claude* %s\", where %s stands for the title, the vterm and
+ghostel backends rename the buffer after it; the instance stays reachable
+through all commands.  When nil (default), the ghostel backend keeps the
+name of `claude-code-ide-buffer-name-function', and the vterm backend
+follows `vterm-buffer-name-string'."
+  :type '(choice (const :tag "Do not follow the title" nil)
+                 (string :tag "Format"))
+  :group 'claude-code-ide)
+
 ;;; Constants
 
 (defconst claude-code-ide--active-editor-notification-delay 0.1
@@ -502,6 +516,8 @@ cursor management, and process buffering for superior user experience."
     ;; Try to make vterm read larger chunks at once
     (when (fboundp 'process-put)
       (process-put proc 'read-output-max 4096)))
+  (when claude-code-ide-title-buffer-name-format
+    (setq-local vterm-buffer-name-string claude-code-ide-title-buffer-name-format))
   ;; Set up rendering optimization
   (when claude-code-ide-vterm-anti-flicker
     (advice-add 'vterm--filter :around #'claude-code-ide--vterm-smart-renderer)))
@@ -539,6 +555,20 @@ cursor management, and process buffering for superior user experience."
     (setq-local ghostel-set-title-function nil))
    ((boundp 'ghostel-enable-title-tracking)
     (setq-local ghostel-enable-title-tracking nil))))
+
+(defun claude-code-ide--title-buffer-name (title)
+  "Return the name of a terminal whose title is TITLE.
+A nil TITLE returns nil, with which Ghostel gives the buffer its first
+name back.  See `claude-code-ide-title-buffer-name-format'."
+  (and title (format claude-code-ide-title-buffer-name-format title)))
+
+(defun claude-code-ide--configure-ghostel-title-tracking ()
+  "Name the current Ghostel buffer after its title, or keep its name.
+See `claude-code-ide-title-buffer-name-format'."
+  (claude-code-ide--disable-ghostel-title-tracking)
+  (when (and claude-code-ide-title-buffer-name-format
+             (boundp 'ghostel-buffer-name-function))
+    (setq-local ghostel-buffer-name-function #'claude-code-ide--title-buffer-name)))
 
 (defun claude-code-ide--apply-ghostel-evil-escape ()
   "Set the buffer-local ESC routing for the current ghostel buffer.
@@ -1422,7 +1452,7 @@ Signals an error if terminal fails to initialize."
                 (error "Failed to create ghostel buffer.  Please ensure ghostel is properly installed"))
               (with-current-buffer buffer
                 (setq default-directory working-dir)
-                (claude-code-ide--disable-ghostel-title-tracking)
+                (claude-code-ide--configure-ghostel-title-tracking)
                 ;; Let `claude-code-ide--cleanup-session' be the single place that
                 ;; kills the buffer.  Otherwise ghostel's sentinel kills the buffer
                 ;; first, firing `kill-buffer-hook' → cleanup-session, and then our
@@ -1432,7 +1462,7 @@ Signals an error if terminal fails to initialize."
                        (process (ghostel-exec buffer program args)))
                   ;; `ghostel-exec' switches the buffer into `ghostel-mode', which
                   ;; resets buffer-local variables.
-                  (claude-code-ide--disable-ghostel-title-tracking)
+                  (claude-code-ide--configure-ghostel-title-tracking)
                   (setq-local ghostel-kill-buffer-on-exit nil)
                   ;; `ghostel-mode-hook' has run by now, so if `evil-ghostel-mode'
                   ;; is enabled it has already seeded `evil-ghostel--escape-mode'
