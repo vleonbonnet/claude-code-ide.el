@@ -1063,6 +1063,24 @@ keeps of a terminal, and `restore' brings such data back under a name."
        (should (equal (restore "shell" '("~/" ((kind . term))))
                       '(ghostel nil "shell" ("~/" ((kind . term))))))))))
 
+(ert-deftest claude-code-ide-test-desktop-stand-in ()
+  "A buffer that stands in for a terminal comes back without the reflow."
+  (require 'claude-code-ide-reflow)
+  (require 'desktop)
+  (let ((name "*claude* stand-in"))
+    (dlet ((desktop-buffer-ok-count 0)
+           (desktop-buffer-fail-count 0)
+           (desktop-first-buffer nil)
+           (desktop-buffer-mode-handlers
+            (list (cons 'ghostel-mode (lambda (_file name _data) (get-buffer-create name))))))
+      (unwind-protect
+          (progn
+            (desktop-create-buffer (string-to-number desktop-file-version) nil name 'ghostel-mode
+                                   '(claude-code-ide-reflow-mode) nil '(nil nil) nil '(:version 1))
+            (should (get-buffer name))
+            (should-not (buffer-local-value 'claude-code-ide-reflow-mode (get-buffer name))))
+        (when (get-buffer name) (kill-buffer name))))))
+
 (ert-deftest claude-code-ide-test-desktop-save-option ()
   "Only terminals of the ghostel backend are kept, and only on demand."
   (with-temp-buffer

@@ -57,6 +57,7 @@
 (defvar ghostel--term-cols)
 (defvar ghostel--term-rows)
 (defvar claude-code-ide-reflow-mode)
+(defvar desktop-minor-mode-handlers)
 
 (declare-function ghostel--alt-screen-p "ext:ghostel-module" (term))
 (declare-function ghostel--anchor-window "ext:ghostel" (&optional window force following))
@@ -954,6 +955,10 @@ terminals."
    (t
     (setq claude-code-ide-reflow-mode nil)
     (user-error "Not a Ghostel terminal"))))
+
+;; New terminals enable the mode themselves.  A buffer that stands in for a
+;; terminal would refuse it, which ends the restoration of all buffers.
+(add-to-list 'desktop-minor-mode-handlers '(claude-code-ide-reflow-mode . ignore))
 
 (defun claude-code-ide-reflow-setup-terminal ()
   "Reflow this new terminal if `claude-code-ide-reflow-terminals' says so."
