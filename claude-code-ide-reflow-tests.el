@@ -645,6 +645,38 @@ the control sequences, newest first."
    (should (equal (plist-get claude-code-ide-reflow--state :target) '(4 . 60)))
    (claude-code-ide-reflow-mode -1)))
 
+(ert-deftest claude-code-ide-reflow-test-set-width-stays ()
+  "A width that is set repaints the terminal, now or once a window shows it."
+  (claude-code-ide-reflow-tests--with-terminal
+   (should-error (claude-code-ide-reflow-set-width 60) :type 'user-error)
+   (claude-code-ide-reflow-mode 1)
+   (setq window-size nil)
+   (claude-code-ide-reflow-set-width 60)
+   (should (= claude-code-ide-reflow--width 60))
+   (should (= ghostel--term-cols 75))
+   (setq window-size '(4 . 120))
+   (claude-code-ide-reflow--settled source)
+   (should (equal (plist-get claude-code-ide-reflow--state :target) '(4 . 60)))
+   (claude-code-ide-reflow-set-width 90)
+   (should (= claude-code-ide-reflow--width 90))
+   (claude-code-ide-reflow-mode -1)))
+
+(ert-deftest claude-code-ide-reflow-test-fit-width-of-another-emacs ()
+  "The command leaves a terminal that runs elsewhere to the hook."
+  (let* ((calls nil)
+         (answer t)
+         (claude-code-ide-reflow-fit-width-functions
+          (list (lambda (window)
+                  (push (cons window (current-buffer)) calls)
+                  answer))))
+    (with-temp-buffer
+      (let ((buffer (current-buffer)))
+        (cl-letf (((symbol-function 'window-buffer) (lambda (&optional _) buffer)))
+          (claude-code-ide-reflow-fit-width 'fake-window)
+          (should (equal calls (list (cons 'fake-window buffer))))
+          (setq answer nil)
+          (should-error (claude-code-ide-reflow-fit-width 'fake-window) :type 'user-error))))))
+
 (ert-deftest claude-code-ide-reflow-test-kill-cancels-every-owned-timer ()
   "Killing a terminal leaves no timer and no staging buffer."
   (claude-code-ide-reflow-tests--with-terminal

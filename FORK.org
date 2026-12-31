@@ -174,6 +174,8 @@ A conversation of more than 2048 rows cannot be repainted. Each split of a windo
 
 The value can be a function of the terminal's buffer, such as one that returns the width of a window that is not split.
 
+A window can also show a terminal that runs in another Emacs, through a package that mirrors buffers. There, ~claude-code-ide-reflow-fit-width~ calls ~claude-code-ide-reflow-fit-width-functions~ with the window. The package adds a function that sends the width to the other Emacs, which gives it to the terminal with ~claude-code-ide-reflow-set-width~.
+
 ** Desktop
 
 =desktop.el= enables the minor modes it saved in each buffer it restores. The mode refuses a buffer that only stands in for a terminal, and that error ended the restoration of every buffer. So desktop ignores this mode, which new terminals enable themselves.

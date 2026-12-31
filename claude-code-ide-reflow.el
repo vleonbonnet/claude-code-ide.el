@@ -100,6 +100,13 @@ is nil, it is the width the terminal has when it starts."
                  (function :tag "Function of the terminal's buffer"))
   :group 'claude-code-ide)
 
+(defvar claude-code-ide-reflow-fit-width-functions nil
+  "Functions that fit terminals this Emacs shows but does not run.
+`claude-code-ide-reflow-fit-width' calls them with the window, whose
+buffer is current and is no reflowing terminal, until one returns
+non-nil.  A package that shows here the terminals of another Emacs can
+have that Emacs call `claude-code-ide-reflow-set-width'.")
+
 (defcustom claude-code-ide-reflow-timeout 3.0
   "Seconds that a repaint of the whole conversation may take at most."
   :type 'number
@@ -981,20 +988,32 @@ It needs a terminal of the ghostel backend."
                     ('nil "No scrollback to re-render")
                     (_ (format "Claude reflow skipped (%s); history preserved" outcome))))))
 
+(defun claude-code-ide-reflow-set-width (cols)
+  "Give this terminal COLS columns, and keep them whatever its windows.
+A conversation that fits is repainted.  A terminal that no window shows
+takes the width once one does."
+  (unless (and claude-code-ide-reflow-mode ghostel--term)
+    (user-error "Not a reflowing Claude terminal"))
+  (setq claude-code-ide-reflow--width (max 1 cols))
+  (claude-code-ide-reflow--settled (current-buffer)))
+
 ;;;###autoload
 (defun claude-code-ide-reflow-fit-width (&optional window)
   "Give the terminal that WINDOW shows the width of WINDOW, and keep it.
 WINDOW defaults to the selected window.  A conversation that fits is
-repainted.  See `claude-code-ide-reflow-width'."
+repainted.  See `claude-code-ide-reflow-width'.  The terminal may run in
+another Emacs: see `claude-code-ide-reflow-fit-width-functions'."
   (interactive)
   (let ((window (or window (selected-window))))
     (with-current-buffer (window-buffer window)
-      (unless (and claude-code-ide-reflow-mode ghostel--term)
-        (user-error "Not a reflowing Claude terminal"))
-      (setq claude-code-ide-reflow--width
-            (car (window-adjust-process-window-size-smallest ghostel--process (list window))))
-      (claude-code-ide-reflow--settled (current-buffer))
-      (message "Claude terminal width: %d columns" claude-code-ide-reflow--width))))
+      (cond
+       ((and claude-code-ide-reflow-mode ghostel--term)
+        (claude-code-ide-reflow-set-width
+         (car (window-adjust-process-window-size-smallest ghostel--process (list window))))
+        (message "Claude terminal width: %d columns" claude-code-ide-reflow--width))
+       ((run-hook-with-args-until-success
+         'claude-code-ide-reflow-fit-width-functions window))
+       (t (user-error "Not a reflowing Claude terminal"))))))
 
 (provide 'claude-code-ide-reflow)
 
