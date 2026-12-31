@@ -82,6 +82,7 @@
 (defvar ghostel--process)
 (defvar evil-ghostel-mode)
 (defvar evil-ghostel--escape-mode)
+(defvar shell-file-name-quote-list)
 
 ;; External function declarations for vterm
 (declare-function vterm "vterm" (&optional arg))
@@ -102,6 +103,8 @@
 (declare-function ghostel-send-string "ghostel" (string))
 (declare-function ghostel--window-adjust-process-window-size "ghostel" (process windows))
 (declare-function ghostel--adjust-size "ghostel" (window &optional force))
+
+(declare-function w32-shell-dos-semantics "w32-fns" ())
 
 ;;; Customization
 
@@ -1280,7 +1283,16 @@ when navigating between terminal and other buffers."
 COMMAND-STRING is a shell command line to parse.
 Returns a cons cell (program . args) where program is the executable
 and args is a list of arguments."
-  (let ((parts (split-string-shell-command command-string)))
+  (require 'shell)
+  ;; `shell-quote-argument' escapes with backslashes unless the shell is
+  ;; a DOS one, while on Windows `shell-file-name-quote-list' is nil
+  ;; whatever the shell, which makes the parser keep the backslashes
+  (let* ((shell-file-name-quote-list
+          (or shell-file-name-quote-list
+              (unless (and (eq system-type 'windows-nt)
+                           (w32-shell-dos-semantics))
+                '(?\s ?\" ?\' ?\` ?\\))))
+         (parts (split-string-shell-command command-string)))
     (cons (car parts) (cdr parts))))
 
 (defun claude-code-ide--resolve-program (program)

@@ -738,6 +738,28 @@ have completed before cleanup.  Waits up to 5 seconds."
             (should (member "TERM_PROGRAM=emacs" mock-ghostel-env))
             (should (member "FORCE_CODE_TERMINAL=true" mock-ghostel-env))))))))
 
+(defvar shell-file-name-quote-list)
+
+(ert-deftest claude-code-ide-test-parse-command-string-on-windows ()
+  "Arguments quoted for bash survive the split on Windows; DOS paths too."
+  (require 'shell)
+  (let ((prompt "Lines: 1-based (line 1 = first), \"quoted\" and 'single' `x`")
+        (system-type 'windows-nt)
+        ;; Its value on Windows
+        (shell-file-name-quote-list nil)
+        (dos nil))
+    (cl-letf (((symbol-function 'w32-shell-dos-semantics) (lambda () dos)))
+      (should (equal (claude-code-ide--parse-command-string
+                      (concat "claude --append-system-prompt "
+                              (shell-quote-argument prompt)
+                              " --mcp-config \"{\\\"url\\\":\\\"http://localhost\\\"}\""))
+                     (list "claude" "--append-system-prompt" prompt
+                           "--mcp-config" "{\"url\":\"http://localhost\"}")))
+      (setq dos t)
+      (should (equal (claude-code-ide--parse-command-string
+                      "C:\\tools\\claude.exe --verbose")
+                     '("C:\\tools\\claude.exe" "--verbose"))))))
+
 (ert-deftest claude-code-ide-test-resolve-program ()
   "Test CLI program resolution for terminal exec APIs."
   ;; A bare name resolves to an absolute path via `executable-find'.
