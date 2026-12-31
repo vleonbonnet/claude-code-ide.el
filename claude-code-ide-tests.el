@@ -899,6 +899,39 @@ Their buffers are in `claude-code-ide-tests--started' and those shown in
      (should (claude-code-ide--buffer-session buffer))
      (should-not claude-code-ide-tests--displayed))))
 
+(ert-deftest claude-code-ide-test-name-conversations ()
+  "A new conversation gets an identifier, which its terminal remembers."
+  (claude-code-ide-tests--with-stub-terminals
+   (let ((claude-code-ide-cli-extra-flags "--verbose")
+         ids)
+     (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "")))
+       (cl-flet ((start (command)
+                   (let ((buffer (funcall command)))
+                     (cons (buffer-local-value 'claude-code-ide-conversation-id buffer)
+                           (cdar claude-code-ide-tests--started)))))
+         ;; The CLI chooses by default
+         (should (equal (start #'claude-code-ide) '(nil . "--verbose")))
+         (let ((claude-code-ide-name-conversations t))
+           (dotimes (_ 2)
+             (pcase-let ((`(,id . ,flags) (start #'claude-code-ide)))
+               (should (string-match-p
+                        "\\`[0-9a-f]\\{8\\}-[0-9a-f]\\{4\\}-4[0-9a-f]\\{3\\}-[89ab][0-9a-f]\\{3\\}-[0-9a-f]\\{12\\}\\'"
+                        id))
+               (should (equal flags (concat "--verbose --session-id " id)))
+               (push id ids)))
+           (should-not (equal (car ids) (cadr ids)))
+           ;; The option of the user is left alone
+           (should (equal claude-code-ide-cli-extra-flags "--verbose"))
+           ;; Other conversations exist already
+           (should (equal (start #'claude-code-ide-continue) '(nil . "--verbose")))
+           (should (equal (start #'claude-code-ide-resume) '(nil . "--verbose")))
+           (dolist (flags '("--resume 1234" "-r" "--model opus -c" "--continue"
+                            "--session-id=1234"))
+             (let ((claude-code-ide-cli-extra-flags flags))
+               (should (equal (start #'claude-code-ide) (cons nil flags)))))
+           (let ((claude-code-ide-cli-extra-flags "--name my-resume --rc"))
+             (should (car (start #'claude-code-ide))))))))))
+
 (defvar claude-code-ide-tests--environment nil
   "Environment of the CLI in `claude-code-ide-tests--with-ghostel-terminal'.")
 

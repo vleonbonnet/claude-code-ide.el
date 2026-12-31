@@ -358,6 +358,17 @@ follows `vterm-buffer-name-string'."
                  (string :tag "Format"))
   :group 'claude-code-ide)
 
+(defcustom claude-code-ide-name-conversations nil
+  "Whether to choose the identifier of each new conversation.
+When non-nil, a new instance gets a --session-id flag with a random
+identifier, unless `claude-code-ide-cli-extra-flags' already resume,
+continue or name a conversation.  Its terminal then holds the identifier
+in `claude-code-ide-conversation-id' from the start, so that the exact
+conversation can be resumed later.  When nil (default), the CLI chooses
+the identifier, and Emacs does not learn it."
+  :type 'boolean
+  :group 'claude-code-ide)
+
 ;;; Constants
 
 (defconst claude-code-ide--active-editor-notification-delay 0.1
@@ -376,6 +387,11 @@ follows `vterm-buffer-name-string'."
 
 (defvar claude-code-ide--last-accessed-buffer nil
   "The most recently accessed Claude Code buffer.")
+
+(defvar-local claude-code-ide-conversation-id nil
+  "Identifier of the conversation this terminal was started with, if known.
+The --resume flag of the CLI takes it.  See
+`claude-code-ide-name-conversations'.")
 
 (defvar claude-code-ide-inhibit-display nil
   "Non-nil starts an instance without displaying its terminal.
@@ -1489,6 +1505,28 @@ Signals an error if terminal fails to initialize."
              (ignore-errors (kill-buffer created-buffer))))
          (signal (car err) (cdr err)))))))
 
+(defconst claude-code-ide--conversation-flag-regexp
+  "\\(?:\\`\\|[ \t]\\)\\(?:--resume\\|--continue\\|--session-id\\|-[rc]\\)\\(?:[= \t]\\|\\'\\)"
+  "Regexp matching a CLI flag that resumes, continues or names a conversation.")
+
+(defun claude-code-ide--random-uuid ()
+  "Return a random (version 4) UUID."
+  (format "%08x-%04x-4%03x-%04x-%012x"
+          (random (ash 1 32)) (random (ash 1 16)) (random (ash 1 12))
+          (logior #x8000 (random (ash 1 14))) (random (ash 1 48))))
+
+(defun claude-code-ide--new-conversation-id (continue resume)
+  "Return an identifier for the conversation of a new instance, or nil.
+CONTINUE and RESUME are those of `claude-code-ide--start-session'.  It is
+nil unless `claude-code-ide-name-conversations' is non-nil and the
+conversation is a new one without identifier."
+  (and claude-code-ide-name-conversations
+       (not continue)
+       (not resume)
+       (not (string-match-p claude-code-ide--conversation-flag-regexp
+                            (or claude-code-ide-cli-extra-flags "")))
+       (claude-code-ide--random-uuid)))
+
 (defun claude-code-ide--start-session (&optional continue resume)
   "Start a new Claude Code instance for the current project.
 If CONTINUE is non-nil, start Claude with the -c (continue) flag.
@@ -1530,6 +1568,7 @@ This function handles:
                             (generate-new-buffer-name base)
                           base)))
          (session-id (claude-code-ide--generate-session-id working-dir))
+         (conversation-id (claude-code-ide--new-conversation-id continue resume))
          (session nil)
          (registered nil))
     (condition-case err
@@ -1543,15 +1582,22 @@ This function handles:
           (claude-code-ide-mcp-server-session-started session-id working-dir nil)
           (setq registered t)
           (let* ((port (claude-code-ide-mcp-session-port session))
-                 (buffer-and-process (claude-code-ide--create-terminal-session
-                                      buffer-name working-dir port continue resume session-id))
+                 (buffer-and-process
+                  (let ((claude-code-ide-cli-extra-flags
+                         (if conversation-id
+                             (concat claude-code-ide-cli-extra-flags
+                                     " --session-id " conversation-id)
+                           claude-code-ide-cli-extra-flags)))
+                    (claude-code-ide--create-terminal-session
+                     buffer-name working-dir port continue resume session-id)))
                  (buffer (car buffer-and-process))
                  (process (cdr buffer-and-process)))
             (setf (claude-code-ide-mcp-session-buffer session) buffer
                   (claude-code-ide-mcp-session-process session) process)
             (claude-code-ide-mcp-server-update-session-buffer session-id buffer)
             (with-current-buffer buffer
-              (setq-local claude-code-ide--session session))
+              (setq-local claude-code-ide--session session)
+              (setq claude-code-ide-conversation-id conversation-id))
             ;; Install global terminal advice for the first live instance
             (claude-code-ide--maybe-install-global-advice)
             ;; Set up process sentinel to clean up when Claude exits.
