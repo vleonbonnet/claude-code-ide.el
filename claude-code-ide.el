@@ -82,6 +82,7 @@
 (defvar ghostel--term-cols)
 (defvar ghostel--term-rows)
 (defvar ghostel--process)
+(defvar ghostel--input-mode)
 (defvar evil-ghostel-mode)
 (defvar evil-ghostel--escape-mode)
 (defvar shell-file-name-quote-list)
@@ -91,18 +92,21 @@
 (declare-function vterm-send-string "vterm" (string))
 (declare-function vterm-send-escape "vterm" ())
 (declare-function vterm-send-return "vterm" ())
+(declare-function vterm-send-key "vterm" (key &optional shift meta ctrl accept-proc-output))
 (declare-function vterm--window-adjust-process-window-size "vterm" (&optional frame))
 
 ;; External function declarations for eat
 (declare-function eat-mode "eat" ())
 (declare-function eat-exec "eat" (buffer name command startfile &rest switches))
 (declare-function eat-term-send-string "eat" (terminal string))
+(declare-function eat-term-input-event "eat" (terminal n event &optional ref-pos))
 (declare-function eat-term-display-cursor "eat" (terminal))
 (declare-function eat--adjust-process-window-size "eat" (process windows))
 
 ;; External function declarations for ghostel
 (declare-function ghostel-exec "ghostel" (buffer program &optional args))
 (declare-function ghostel-send-string "ghostel" (string))
+(declare-function ghostel-send-key "ghostel" (key-name &optional mods))
 (declare-function ghostel--window-adjust-process-window-size "ghostel" (process windows))
 (declare-function ghostel--adjust-size "ghostel" (window &optional force))
 
@@ -378,6 +382,23 @@ the identifier, and Emacs does not learn it."
   :type 'boolean
   :group 'claude-code-ide)
 
+(defcustom claude-code-ide-use-emacs-keys nil
+  "Whether C-d and C-g keep their Emacs meaning in Claude Code terminals.
+C-d is the quit key of Claude Code, even with text in the prompt, and C-g
+opens its external editor.  When non-nil, new terminals enable
+`claude-code-ide-emacs-keys-mode', which deletes the next character with
+C-d, quits with C-g and binds C-c \\=' to `claude-code-ide-external-editor'.
+When nil (default), the terminal backend decides."
+  :type 'boolean
+  :group 'claude-code-ide)
+
+(defcustom claude-code-ide-external-editor-key "C-g"
+  "Key with which Claude Code opens the prompt in the external editor.
+A key description, as `kbd' takes it.  Change it together with the key of
+the chat:externalEditor action in Claude Code's keybindings.json."
+  :type 'string
+  :group 'claude-code-ide)
+
 ;;; Constants
 
 (defconst claude-code-ide--active-editor-notification-delay 0.1
@@ -649,6 +670,29 @@ unless `evil-ghostel-mode' is active in this buffer."
    (t
     (error "Unknown terminal backend: %s" claude-code-ide-terminal-backend))))
 
+(defun claude-code-ide--terminal-send-key (key)
+  "Send KEY, a key description such as \"M-e\", to the current terminal.
+The backend encodes it for the keyboard protocol the CLI turned on."
+  (let* ((event (aref (kbd key) 0))
+         (base (event-basic-type event))
+         (name (if (symbolp base) (symbol-name base) (char-to-string base)))
+         (modifiers (event-modifiers event))
+         (shift (and (memq 'shift modifiers) t))
+         (meta (and (memq 'meta modifiers) t))
+         (ctrl (and (memq 'control modifiers) t)))
+    (pcase claude-code-ide-terminal-backend
+      ('vterm
+       (vterm-send-key (if (symbolp base) (format "<%s>" name) name) shift meta ctrl))
+      ('eat
+       (when eat-terminal
+         (eat-term-input-event eat-terminal 1 event)))
+      ('ghostel
+       (ghostel-send-key name (string-join (delq nil (list (and shift "shift")
+                                                           (and ctrl "ctrl")
+                                                           (and meta "alt")))
+                                           ",")))
+      (_ (error "Unknown terminal backend: %s" claude-code-ide-terminal-backend)))))
+
 (defun claude-code-ide--sync-terminal-dimensions (buffer window)
   "Sync terminal dimensions in BUFFER to match WINDOW size.
 This ensures the terminal process has the correct dimensions after
@@ -671,7 +715,11 @@ from the window where it was initially created."
 This function binds:
 - M-RET (Alt-Return) to insert a newline
 - C-<escape> to send escape
-- C-c C-x to drop the file or selection shown in the prompt"
+- C-c C-x to drop the file or selection shown in the prompt
+It also enables `claude-code-ide-emacs-keys-mode' when
+`claude-code-ide-use-emacs-keys' is non-nil."
+  (when claude-code-ide-use-emacs-keys
+    (claude-code-ide-emacs-keys-mode 1))
   (cond
    ((eq claude-code-ide-terminal-backend 'vterm)
     ;; For vterm, we set up local keybindings in vterm-mode-map
@@ -690,6 +738,36 @@ This function binds:
     (local-set-key (kbd "C-c C-x") #'claude-code-ide-clear-selection))
    (t
     (error "Unknown terminal backend: %s" claude-code-ide-terminal-backend))))
+
+(defun claude-code-ide--when-terminal-takes-keys (command)
+  "Return COMMAND, or nil while the current terminal does not take keys.
+A filter for the menu items of `claude-code-ide-emacs-keys-mode-map', so
+that the backend's own keys work while its text is read or edited."
+  (unless (claude-code-ide--terminal-scroll-mode-active-p)
+    command))
+
+(defun claude-code-ide-forward-delete ()
+  "Delete the character after the cursor in this terminal's prompt."
+  (interactive)
+  (claude-code-ide--terminal-send-key "<delete>"))
+
+;; A minor mode rather than a local map: ghostel installs a shared local
+;; map again each time it leaves its copy, char or line mode.
+(defvar claude-code-ide-emacs-keys-mode-map
+  (let ((map (make-sparse-keymap)))
+    (pcase-dolist (`(,key . ,command) '(("C-d" . claude-code-ide-forward-delete)
+                                        ("C-g" . keyboard-quit)))
+      (define-key map (kbd key)
+                  `(menu-item "" ,command
+                              :filter claude-code-ide--when-terminal-takes-keys)))
+    (define-key map (kbd "C-c '") #'claude-code-ide-external-editor)
+    map)
+  "Keymap of `claude-code-ide-emacs-keys-mode'.")
+
+(define-minor-mode claude-code-ide-emacs-keys-mode
+  "Keep the Emacs meaning of keys that Claude Code claims in this terminal.
+See `claude-code-ide-use-emacs-keys', which enables it in new terminals."
+  :lighter nil)
 
 ;;; Terminal Reflow Glitch Prevention
 ;;
@@ -716,6 +794,8 @@ the last one exits.")
   (pcase claude-code-ide-terminal-backend
     ('vterm (bound-and-true-p vterm-copy-mode))
     ('eat (not (bound-and-true-p eat--semi-char-mode)))
+    ('ghostel (and (boundp 'ghostel--input-mode)
+                   (not (memq ghostel--input-mode '(semi-char char)))))
     (_ nil)))
 
 (defun claude-code-ide--session-buffer-p (buffer)
@@ -1907,6 +1987,19 @@ Inside a Claude terminal buffer it always targets that instance."
     (if-let* ((buffer (and session (claude-code-ide-mcp-session-buffer session))))
         (with-current-buffer buffer
           (claude-code-ide--terminal-send-escape))
+      (user-error "No Claude Code session for this project"))))
+
+;;;###autoload
+(defun claude-code-ide-external-editor ()
+  "Open the prompt of a Claude Code instance in the CLI's external editor.
+With emacsclient as $EDITOR, the prompt opens in this Emacs, and
+\\[server-edit] ends the edit.  Inside a Claude terminal buffer it always
+targets that instance.  See `claude-code-ide-external-editor-key'."
+  (interactive)
+  (let ((session (claude-code-ide--resolve-session 'auto "Edit the prompt of Claude instance: ")))
+    (if-let* ((buffer (and session (claude-code-ide-mcp-session-buffer session))))
+        (with-current-buffer buffer
+          (claude-code-ide--terminal-send-key claude-code-ide-external-editor-key))
       (user-error "No Claude Code session for this project"))))
 
 ;;;###autoload
