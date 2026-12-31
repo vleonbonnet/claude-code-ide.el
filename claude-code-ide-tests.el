@@ -3717,6 +3717,155 @@ RESULT is the list `claude-code-ide-mcp-imenu-list-symbols' returns."
               (setq buffer-file-name nil))))
       (claude-code-ide-tests--clear-processes))))
 
+(defmacro claude-code-ide-tests--with-displayed-buffers (&rest body)
+  "Run BODY with two buffers of a project and a connected session.
+BODY sees `session', the buffers `notes', without a file, and `source',
+and two functions: `display' shows a buffer in the selected window, and
+`sent' returns the (ANCHOR . TEXT) pairs sent since its last call."
+  (declare (indent 0) (debug t))
+  `(let* ((claude-code-ide-share-opened-file 'displayed)
+          (project-dir "/tmp/claude-displayed/")
+          (notes (generate-new-buffer "*claude test notes*"))
+          (source (generate-new-buffer "source.el"))
+          (sent nil))
+     (claude-code-ide-tests--clear-processes)
+     (unwind-protect
+         (save-window-excursion
+           (cl-letf (((symbol-function 'claude-code-ide-mcp--get-buffer-project)
+                      (lambda () project-dir))
+                     ((symbol-function 'websocket-send-text)
+                      (lambda (_ws text)
+                        (let ((params (alist-get 'params (json-parse-string text :object-type 'alist))))
+                          (push (cons (alist-get 'filePath params) (alist-get 'text params)) sent)))))
+             (delete-other-windows)
+             (with-current-buffer source
+               (setq buffer-file-name "/tmp/claude-displayed/source.el"))
+             (let ((session (claude-code-ide-tests--make-session
+                             project-dir
+                             :client (claude-code-ide-tests--make-websocket "ws://127.0.0.1:10017"))))
+               (cl-flet ((display (buffer)
+                           (set-window-buffer nil buffer)
+                           (set-buffer buffer)
+                           (claude-code-ide-mcp--track-displayed-buffer (selected-frame)))
+                         (sent () (prog1 (nreverse sent) (setq sent nil))))
+                 (ignore session)
+                 ,@body))))
+       (dolist (buffer (list notes source))
+         (when (buffer-live-p buffer)
+           (with-current-buffer buffer
+             (setq buffer-file-name nil)
+             (set-buffer-modified-p nil))
+           (kill-buffer buffer)))
+       (claude-code-ide-tests--clear-processes))))
+
+(ert-deftest claude-code-ide-test-share-displayed-buffer ()
+  "A displayed buffer is reported once, and forgotten with its last window."
+  (claude-code-ide-tests--with-displayed-buffers
+   (display notes)
+   (should (equal (sent) '(("/ Emacs buffer '*claude test notes*'" . ""))))
+   ;; Still displayed, though slots of the session changed
+   (setf (claude-code-ide-mcp-session-last-used session) (1+ (float-time)))
+   (display notes)
+   (should-not (sent))
+   ;; The notes lost their window
+   (display source)
+   (should (equal (sent) '((nil) ("/tmp/claude-displayed/source.el" . ""))))
+   (let ((other (split-window)))
+     (set-window-buffer nil notes)
+     (set-window-buffer other source)
+     (claude-code-ide-mcp--forget-hidden-buffers)
+     (should-not (sent))
+     (delete-window other)
+     (claude-code-ide-mcp--forget-hidden-buffers)
+     (should (equal (sent) '((nil)))))
+   ;; Forgotten once
+   (claude-code-ide-mcp--forget-hidden-buffers)
+   (should-not (sent))))
+
+(ert-deftest claude-code-ide-test-share-displayed-buffer-killed ()
+  "Killing the reported buffer clears it; killing another one does not."
+  (claude-code-ide-tests--with-displayed-buffers
+   (display source)
+   (sent)
+   (with-current-buffer notes
+     (claude-code-ide-mcp--track-killed-buffer))
+   (should-not (sent))
+   (with-current-buffer source
+     (claude-code-ide-mcp--track-killed-buffer))
+   (should (equal (sent) '((nil))))))
+
+(ert-deftest claude-code-ide-test-share-displayed-buffer-reconnect ()
+  "A CLI that connects again is told about the displayed buffer again."
+  (claude-code-ide-tests--with-displayed-buffers
+   (display source)
+   (should (equal (length (sent)) 1))
+   (claude-code-ide-mcp--on-close session (claude-code-ide-mcp-session-client session))
+   (claude-code-ide-mcp--on-open
+    session (claude-code-ide-tests--make-websocket "ws://127.0.0.1:10018"))
+   (display source)
+   (should (equal (sent) '(("/tmp/claude-displayed/source.el" . ""))))))
+
+(ert-deftest claude-code-ide-test-share-displayed-buffer-off ()
+  "Displayed buffers are reported only with the option's value for it."
+  (claude-code-ide-tests--with-displayed-buffers
+   (dolist (claude-code-ide-share-opened-file '(t nil))
+     (display source)
+     (display notes)
+     (claude-code-ide-mcp--track-selection)
+     (should (= (hash-table-count claude-code-ide-mcp--selection-timers) 0)))
+   (should-not (sent))))
+
+(ert-deftest claude-code-ide-test-share-displayed-buffer-regions ()
+  "Only regions are sent as commands run, and those of any buffer."
+  (claude-code-ide-tests--with-displayed-buffers
+   (let ((transient-mark-mode t)
+         (label "/ Emacs buffer '*claude test notes*'"))
+     (with-current-buffer notes
+       (insert "first\nsecond\n"))
+     (display notes)
+     (sent)
+     (cl-flet ((command ()
+                 (claude-code-ide-mcp--track-selection)
+                 (timer-event-handler
+                  (gethash project-dir claude-code-ide-mcp--selection-timers))
+                 (sent)))
+       ;; The cursor alone
+       (goto-char (point-min))
+       (should-not (command))
+       (push-mark (point-min) t t)
+       (goto-char 6)
+       (should (equal (command) `((,label . "first"))))
+       (should-not (command))
+       ;; The region stays the last thing the CLI knows about
+       (deactivate-mark)
+       (should-not (command))
+       ;; Another buffer replaces it, so the same region is sent again
+       (display source)
+       (display notes)
+       (sent)
+       (activate-mark)
+       (should (equal (command) `((,label . "first"))))))))
+
+(ert-deftest claude-code-ide-test-display-hooks-follow-sessions ()
+  "The hooks on displayed buffers exist while a session does."
+  (claude-code-ide-tests--clear-processes)
+  (cl-flet ((installed ()
+              (cl-loop for (hook . function) in claude-code-ide-mcp--display-hooks
+                       count (memq function (default-value hook)))))
+    (cl-letf (((symbol-function 'claude-code-ide-mcp--find-free-port)
+               (lambda (_session) (cons 'server 12345)))
+              ((symbol-function 'claude-code-ide-mcp--create-lockfile) #'ignore)
+              ((symbol-function 'claude-code-ide-mcp--remove-lockfile) #'ignore)
+              ((symbol-function 'websocket-server-close) #'ignore))
+      (should (= (installed) 0))
+      (let ((first (claude-code-ide-mcp-create-session "/tmp/claude-hooks/" "first"))
+            (second (claude-code-ide-mcp-create-session "/tmp/claude-hooks/" "second")))
+        (should (= (installed) 3))
+        (claude-code-ide-mcp--stop-session first)
+        (should (= (installed) 3))
+        (claude-code-ide-mcp--stop-session second)
+        (should (= (installed) 0))))))
+
 (ert-deftest claude-code-ide-test-track-selection-debounces-per-project ()
   "Selection tracking arms one debounce timer per project, not per instance."
   (claude-code-ide-tests--clear-processes)

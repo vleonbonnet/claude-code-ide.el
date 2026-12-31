@@ -295,11 +295,18 @@
   (claude-code-ide-log "Switch tab on ediff %s" (if claude-code-ide-switch-tab-on-ediff "enabled" "disabled")))
 
 (transient-define-suffix claude-code-ide--toggle-share-opened-file ()
-  "Toggle reporting the open file to Claude without a region."
+  "Cycle through the values of `claude-code-ide-share-opened-file'."
   (interactive)
-  (setq claude-code-ide-share-opened-file (not claude-code-ide-share-opened-file))
+  (setq claude-code-ide-share-opened-file
+        (pcase claude-code-ide-share-opened-file
+          ('nil 'displayed)
+          ('displayed t)
+          (_ nil)))
   (claude-code-ide-log "Sharing the open file %s"
-                       (if claude-code-ide-share-opened-file "enabled" "disabled")))
+                       (pcase claude-code-ide-share-opened-file
+                         ('nil "disabled")
+                         ('displayed "enabled for the displayed buffer")
+                         (_ "enabled"))))
 
 (transient-define-suffix claude-code-ide--toggle-cli-debug ()
   "Toggle CLI debug mode."
@@ -388,7 +395,10 @@
    ["Editor Context"
     ("o" "Toggle sharing the open file" claude-code-ide--toggle-share-opened-file
      :description (lambda () (format "Share open file without region (%s)"
-                                     (if claude-code-ide-share-opened-file "ON" "OFF"))))]]
+                                     (pcase claude-code-ide-share-opened-file
+                                       ('nil "OFF")
+                                       ('displayed "DISPLAYED")
+                                       (_ "ON")))))]]
   ["Save"
    ("S" "Save configuration" claude-code-ide--save-config)])
 

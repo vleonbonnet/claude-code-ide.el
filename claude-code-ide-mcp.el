@@ -97,8 +97,17 @@ opened-file or selection reminder.")
 The CLI then shows an \"In <file>\" label in its prompt and attaches an
 opened-file reminder to the next prompt.  When nil, only active regions
 are reported: a region is shared while it is active and dropped when it
-is deactivated, and the file itself is never mentioned."
-  :type 'boolean
+is deactivated, and the file itself is never mentioned.
+
+With the symbol `displayed', what the selected window displays is
+reported instead of where the cursor moves: once when the window starts
+to display a buffer, until no window displays it.  Buffers without a file
+are reported as well, as \"/ Emacs buffer \\='NAME\\='\", and so are the
+regions selected in them.  A region stays reported after it is
+deactivated, until the window displays another buffer."
+  :type '(choice (const :tag "The file the cursor is in" t)
+                 (const :tag "The buffer the selected window displays" displayed)
+                 (const :tag "Only regions" nil))
   :group 'claude-code-ide)
 
 (defcustom claude-code-ide-mcp-require-auth-token t
@@ -130,6 +139,12 @@ A project directory may own any number of sessions; use
   "Hash table mapping project directories to selection debounce timers.
 One timer per project; when it fires the selection is fanned out to
 every session of that project.")
+
+;; Keyed by identity: slots of a session change, which would strand the
+;; entries of an `equal' table
+(defvar claude-code-ide-mcp--opened-buffers (make-hash-table :test 'eq :weakness 'key)
+  "Buffer last reported to each session as opened, as (ANCHOR . BUFFER).
+See `claude-code-ide-mcp--buffer-anchor' for ANCHOR.")
 
 (defvar-local claude-code-ide--session nil
   "The MCP session owned by this terminal buffer.
@@ -737,6 +752,7 @@ Returns a cons cell (SERVER . PORT)."
       (claude-code-ide-debug "Replacing existing client connection")
       (ignore-errors (websocket-close old-client))
       (clrhash (claude-code-ide-mcp-session-deferred session))
+      (remhash session claude-code-ide-mcp--opened-buffers)
       (setf (claude-code-ide-mcp-session-last-selection session) nil)))
   (setf (claude-code-ide-mcp-session-client session) ws)
   (claude-code-ide-debug "Claude Code connected to MCP server for %s"
@@ -816,6 +832,7 @@ Returns a cons cell (SERVER . PORT)."
     ;; socket; flushing here (not only in on-open) covers the reconnect
     ;; order where the old socket closes before the new one opens
     (clrhash (claude-code-ide-mcp-session-deferred session))
+    (remhash session claude-code-ide-mcp--opened-buffers)
     (setf (claude-code-ide-mcp-session-last-selection session) nil)
     ;; Stop the ping timer for this session
     (claude-code-ide-mcp--stop-ping-timer session)
@@ -876,7 +893,8 @@ This should be called when the buffer's context might have changed."
 (defun claude-code-ide-mcp--track-selection ()
   "Track selection changes and notify Claude for the current buffer's project."
   ;; Early exit for non-file buffers
-  (when (buffer-file-name)
+  (when (or (buffer-file-name)
+            (eq claude-code-ide-share-opened-file 'displayed))
     (when-let* ((project-dir (claude-code-ide-mcp--get-buffer-project)))
       ;; Only proceed if the project has sessions
       (when (claude-code-ide-mcp--sessions-for-project project-dir)
@@ -891,7 +909,9 @@ This should be called when the buffer's context might have changed."
                                      ;; Make sure we're in the right buffer context when timer fires
                                      (when (buffer-live-p current-buffer)
                                        (with-current-buffer current-buffer
-                                         (claude-code-ide-mcp--send-selection-for-project project-dir)))))
+                                         (if (eq claude-code-ide-share-opened-file 'displayed)
+                                             (claude-code-ide-mcp--send-region-for-project project-dir)
+                                           (claude-code-ide-mcp--send-selection-for-project project-dir))))))
                    claude-code-ide-mcp--selection-timers))))))
 
 (defun claude-code-ide-mcp--get-current-selection ()
@@ -988,6 +1008,90 @@ file receives `claude-code-ide-mcp--empty-selection'."
                                             claude-code-ide-mcp--empty-selection
                                             session)))
 
+;;; Displayed Buffers
+;;
+;; With `claude-code-ide-share-opened-file' set to `displayed', window
+;; changes report the opened file and commands report only regions.  The
+;; CLI has two consumers of `selection_changed': text makes it a
+;; selection, and no text an opened file.  Both need a `filePath'.
+
+(defun claude-code-ide-mcp--buffer-anchor (buffer)
+  "Return the `filePath' that stands for BUFFER in a notification.
+Without a file, it is a label that reads well in the CLI's reminder: the
+user opened the file / Emacs buffer \\='NAME\\=' in the IDE."
+  (or (buffer-file-name buffer)
+      (format "/ Emacs buffer '%s'" (buffer-name buffer))))
+
+(defun claude-code-ide-mcp--send-region-for-project (project-dir)
+  "Send the active region, if any, to every Claude instance of PROJECT-DIR."
+  (remhash project-dir claude-code-ide-mcp--selection-timers)
+  (when (use-region-p)
+    (let* ((anchor (claude-code-ide-mcp--buffer-anchor (current-buffer)))
+           (state (list anchor (point) (region-beginning) (region-end)))
+           (selection (claude-code-ide-mcp--get-current-selection)))
+      (setf (alist-get 'filePath selection) anchor)
+      (dolist (session (claude-code-ide-mcp--sessions-for-project project-dir))
+        (when (and (claude-code-ide-mcp-session-client session)
+                   (not (equal state (claude-code-ide-mcp-session-last-selection session))))
+          (setf (claude-code-ide-mcp-session-last-selection session) state)
+          (claude-code-ide-mcp--send-notification "selection_changed" selection session))))))
+
+(defun claude-code-ide-mcp--report-opened-buffer (buffer)
+  "Report BUFFER as the opened file to every instance of its project.
+A session that was last told about BUFFER is skipped."
+  (let ((anchor (claude-code-ide-mcp--buffer-anchor buffer)))
+    (dolist (session (claude-code-ide-mcp--sessions-for-project
+                      (with-current-buffer buffer
+                        (claude-code-ide-mcp--get-buffer-project))))
+      (when (and (claude-code-ide-mcp-session-client session)
+                 (not (equal anchor (car (gethash session claude-code-ide-mcp--opened-buffers)))))
+        (puthash session (cons anchor buffer) claude-code-ide-mcp--opened-buffers)
+        ;; It replaces the region the CLI held, so the same region has to
+        ;; be sent again
+        (setf (claude-code-ide-mcp-session-last-selection session) nil)
+        (claude-code-ide-mcp--send-notification
+         "selection_changed"
+         `((text . "")
+           (filePath . ,anchor)
+           (selection . ((start . ((line . 1) (character . 1)))
+                         (end . ((line . 1) (character . 1))))))
+         session)))))
+
+(defun claude-code-ide-mcp--forget-opened-buffers (predicate)
+  "Clear the opened file of the sessions whose buffer satisfies PREDICATE.
+Otherwise the next prompt would still refer to that buffer."
+  (dolist (session (claude-code-ide-mcp--active-sessions))
+    (when-let* ((opened (gethash session claude-code-ide-mcp--opened-buffers)))
+      (when (funcall predicate (cdr opened))
+        (remhash session claude-code-ide-mcp--opened-buffers)
+        (claude-code-ide-mcp--send-notification
+         "selection_changed" claude-code-ide-mcp--empty-selection session)))))
+
+(defun claude-code-ide-mcp--forget-hidden-buffers ()
+  "Clear the opened files that no window displays anymore."
+  (claude-code-ide-mcp--forget-opened-buffers
+   (lambda (buffer) (not (get-buffer-window buffer t)))))
+
+(defun claude-code-ide-mcp--track-killed-buffer ()
+  "Clear the opened files that are the current buffer, which is being killed."
+  (let ((killed (current-buffer)))
+    (claude-code-ide-mcp--forget-opened-buffers (lambda (buffer) (eq buffer killed)))))
+
+(defun claude-code-ide-mcp--track-displayed-buffer (frame)
+  "Report the buffer that the selected window of FRAME displays.
+Does nothing unless `claude-code-ide-share-opened-file' is `displayed'."
+  (when (eq claude-code-ide-share-opened-file 'displayed)
+    (claude-code-ide-mcp--forget-hidden-buffers)
+    (let ((buffer (window-buffer (frame-selected-window frame))))
+      (unless (minibufferp buffer)
+        (claude-code-ide-mcp--report-opened-buffer buffer)))))
+
+(defconst claude-code-ide-mcp--display-hooks
+  '((window-buffer-change-functions . claude-code-ide-mcp--track-displayed-buffer)
+    (window-configuration-change-hook . claude-code-ide-mcp--forget-hidden-buffers)
+    (kill-buffer-hook . claude-code-ide-mcp--track-killed-buffer))
+  "Hooks that follow the displayed buffers while a session exists.")
+
 (defun claude-code-ide-mcp--track-active-buffer ()
   "Track active buffer changes for every instance of the current project."
   (let ((current-buffer (current-buffer))
@@ -1056,6 +1160,8 @@ concurrent sessions.  Returns the session object."
     ;; Set up hooks for selection and buffer tracking (add-hook is idempotent)
     (add-hook 'post-command-hook #'claude-code-ide-mcp--track-selection)
     (add-hook 'post-command-hook #'claude-code-ide-mcp--track-active-buffer)
+    (pcase-dolist (`(,hook . ,function) claude-code-ide-mcp--display-hooks)
+      (add-hook hook function))
 
     (claude-code-ide-debug "MCP server ready on port %d" port)
     (claude-code-ide-debug "MCP server started on port %d for %s" port
@@ -1104,7 +1210,9 @@ phantom session wedged in the registry with the global hooks alive."
       ;; Remove hooks if no more sessions
       (when (= 0 (hash-table-count claude-code-ide-mcp--sessions))
         (remove-hook 'post-command-hook #'claude-code-ide-mcp--track-selection)
-        (remove-hook 'post-command-hook #'claude-code-ide-mcp--track-active-buffer)))
+        (remove-hook 'post-command-hook #'claude-code-ide-mcp--track-active-buffer)
+        (pcase-dolist (`(,hook . ,function) claude-code-ide-mcp--display-hooks)
+          (remove-hook hook function))))
 
     (claude-code-ide-debug "MCP server stopped for %s"
                            (file-name-nondirectory (directory-file-name project-dir)))))
