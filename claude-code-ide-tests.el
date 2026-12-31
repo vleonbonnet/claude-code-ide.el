@@ -932,6 +932,26 @@ Their buffers are in `claude-code-ide-tests--started' and those shown in
            (let ((claude-code-ide-cli-extra-flags "--name my-resume --rc"))
              (should (car (start #'claude-code-ide))))))))))
 
+(ert-deftest claude-code-ide-test-prompt-for-instance-name ()
+  "Additional instances are named by a prompt, or numbered without one."
+  (claude-code-ide-tests--with-stub-terminals
+   (let ((prompts 0))
+     (cl-letf (((symbol-function 'read-string)
+                (lambda (&rest _) (format "review-%d" (cl-incf prompts)))))
+       (cl-flet ((start ()
+                   (claude-code-ide-mcp-session-instance-name
+                    (claude-code-ide--buffer-session (claude-code-ide)))))
+         (should-not (start))
+         (should (= prompts 0))
+         (should (equal (start) "review-1"))
+         (should (= prompts 1))
+         (let ((claude-code-ide-prompt-for-instance-name nil))
+           (should (equal (start) "2"))
+           (should (equal (start) "3"))
+           (should (= prompts 1))
+           (let ((current-prefix-arg '(4)))
+             (should (equal (start) "review-2")))))))))
+
 (defvar claude-code-ide-tests--environment nil
   "Environment of the CLI in `claude-code-ide-tests--with-ghostel-terminal'.")
 

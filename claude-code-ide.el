@@ -358,6 +358,15 @@ follows `vterm-buffer-name-string'."
                  (string :tag "Format"))
   :group 'claude-code-ide)
 
+(defcustom claude-code-ide-prompt-for-instance-name t
+  "Whether to ask for the name of an additional instance.
+When non-nil (default), starting an instance in a project that has some
+already prompts for an optional name.  When nil, the instance gets the
+lowest free number without a prompt.  A prefix argument prompts in both
+cases."
+  :type 'boolean
+  :group 'claude-code-ide)
+
 (defcustom claude-code-ide-name-conversations nil
   "Whether to choose the identifier of each new conversation.
 When non-nil, a new instance gets a --session-id flag with a random
@@ -1534,7 +1543,8 @@ If RESUME is non-nil, start Claude with the -r (resume) flag.
 
 Always creates a new instance; a project may run any number of them
 concurrently.  When the project already has instances (or with a
-prefix argument), prompts for an optional instance name.
+prefix argument), prompts for an optional instance name, unless
+`claude-code-ide-prompt-for-instance-name' is nil.
 
 Returns the terminal buffer, which is displayed unless
 `claude-code-ide-inhibit-display' is non-nil.
@@ -1556,9 +1566,11 @@ This function handles:
   (let* ((working-dir (claude-code-ide--get-working-directory))
          ;; Additional instances get an optional name; a prefix argument
          ;; offers the prompt for the first instance too
-         (instance-name (when (or (claude-code-ide-mcp--sessions-for-project working-dir)
-                                  current-prefix-arg)
-                          (claude-code-ide--read-instance-name working-dir)))
+         (instance-name (if (or current-prefix-arg
+                                (and claude-code-ide-prompt-for-instance-name
+                                     (claude-code-ide-mcp--sessions-for-project working-dir)))
+                            (claude-code-ide--read-instance-name working-dir)
+                          (claude-code-ide--auto-instance-name working-dir)))
          ;; A live instance may already own the base name — e.g. two
          ;; projects sharing a basename both render as *claude-code[proj]*.
          ;; Uniquify instead of clobbering or refusing.
@@ -1687,7 +1699,8 @@ This function handles:
   "Start a new Claude Code instance for the current project or directory.
 Always creates a new instance; a project may run several concurrently.
 When the project already has instances (or with a prefix argument),
-prompts for an optional instance name.  Use `claude-code-ide-toggle',
+prompts for an optional instance name (see
+`claude-code-ide-prompt-for-instance-name').  Use `claude-code-ide-toggle',
 `claude-code-ide-switch-to-buffer' or `claude-code-ide-list-sessions'
 to reach running instances.  Returns the terminal buffer."
   (interactive)
